@@ -29,11 +29,12 @@ export interface TranslationTabData {
 }
 
 export const SOURCE_OPTIONS: { value: TranslationSource; label: string }[] = [
+  { value: 'random', label: '随机' },  
   { value: 'bilibili', label: '哔哩翻译' },
-  { value: 'google', label: 'Google 翻译' },
+  { value: 'google', label: 'Google' },
   { value: 'google2', label: 'Google 2' },
-  { value: 'microsoft', label: 'Edge 翻译' },
-  { value: 'random', label: '随机' },
+  { value: 'microsoft', label: 'Edge' },
+
 ];
 
 export const SOURCE_LABEL: Record<string, string> = {
