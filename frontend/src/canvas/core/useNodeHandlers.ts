@@ -13,7 +13,7 @@ import type { ChatNodeSettings, NodeRunSettings, PromptSelection, SkillSelection
 import type { WikipediaSearchRequest } from '../nodes/general/WikipediaSearchNode';
 import type { ZhihuSearchMode, ZhihuSearchRequest } from '../nodes/general/ZhihuSearchNode';
 import type { WebSearchRequest, WebSearchSource } from '../nodes/general/WebSearchNode';
-import type { TranslationRequest, TranslationSource } from '../nodes/text/TextTranslationNode';
+import { isTranslationSource, type TranslationRequest, type TranslationSource } from '../nodes/text/TextTranslationNode';
 import { findConnectedBookInfoUpstream, findRootBookInfo } from '../nodes/_shared/nodeTypes';
 import { getNodeProducer, getNodeCandidateOps } from './nodeProducers';
 import type { CanvasRunOutcome } from './canvasCommands';
@@ -797,8 +797,7 @@ export function useNodeHandlers({
             if (!text.trim() && !upstream) {
               return '文本翻译缺少待翻译文本（连线文本节点或写入 data.inputText）';
             }
-            const source: TranslationSource =
-              d.source === 'bilibili' ? 'bilibili' : 'bilibili';
+            const source: TranslationSource = isTranslationSource(d.source) ? d.source : 'bilibili';
             const payload: TranslationRequest = {
               text,
               from: typeof d.from === 'string' ? d.from : 'auto',

@@ -14,7 +14,7 @@ import { CalendarNode } from '../general/CalendarNode';
 import { WeatherNode } from '../general/WeatherNode';
 import { ZhihuSearchNode, type ZhihuSearchRequest } from '../general/ZhihuSearchNode';
 import { WikipediaSearchNode, type WikipediaSearchRequest } from '../general/WikipediaSearchNode';
-import { TextTranslationNode, type TranslationRequest } from '../text/TextTranslationNode';
+import { TextTranslationNode, isTranslationSource, type TranslationRequest } from '../text/TextTranslationNode';
 import { WebSearchNode, type WebSearchRequest, type WebSearchSource } from '../general/WebSearchNode';
 import { VuFindCallNumberNode } from '../general/VuFindCallNumberNode';
 import { MapPosterNode } from '../multimodal/MapPosterNode';
@@ -768,7 +768,7 @@ export function renderCanvasNode(node: NodeData, h: NodeViewHelpers): React.Reac
           inputText={typeof d.inputText === 'string' ? d.inputText : ''}
           from={typeof d.from === 'string' ? d.from : 'auto'}
           to={typeof d.to === 'string' ? d.to : 'en'}
-          source={d.source === 'bilibili' ? 'bilibili' : 'bilibili'}
+          source={isTranslationSource(d.source) ? d.source : 'bilibili'}
           tabData={d.tabData ?? {}}
           output={typeof d.output === 'string' ? d.output : ''}
           isGenerating={!!d.isGenerating}

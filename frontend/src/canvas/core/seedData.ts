@@ -104,10 +104,10 @@ export function seedDataFor(type: NodeType, parent?: NodeData): any {
         source: 'bilibili',
         tabData: {
           bilibili: { output: '', usedSource: '', error: null, isGenerating: false },
-          // 备用历史 tabData
-          random: { output: '', usedSource: '', error: null, isGenerating: false },
           google: { output: '', usedSource: '', error: null, isGenerating: false },
-          deeplx: { output: '', usedSource: '', error: null, isGenerating: false },
+          google2: { output: '', usedSource: '', error: null, isGenerating: false },
+          microsoft: { output: '', usedSource: '', error: null, isGenerating: false },
+          random: { output: '', usedSource: '', error: null, isGenerating: false },
         },
         output: '',
         isGenerating: false,

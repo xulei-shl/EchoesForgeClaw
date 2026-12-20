@@ -292,7 +292,7 @@ export async function register(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // ---- 文本工具：文本翻译节点（Google 翻译 / DeepLX；DeepLX URL 在 /admin/settings 配置） ----
+  // ---- 文本工具：文本翻译节点（哔哩翻译 / Google / Google 2 / Edge 翻译 / 随机） ----
 
   app.post(
     '/api/modules/bookplate/translate',
@@ -314,19 +314,23 @@ export async function register(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ detail: '目标语言不能为空' });
       }
       const source: TranslationSource =
-        payload.source === 'google' || payload.source === 'deeplx' || payload.source === 'bilibili'
+        payload.source === 'google' ||
+        payload.source === 'google2' ||
+        payload.source === 'microsoft' ||
+        payload.source === 'bilibili' ||
+        payload.source === 'random'
           ? (payload.source as TranslationSource)
           : 'bilibili';
 
       const s = getAppSettingsMap(getDb());
-      const deeplxUrl = (s['deeplx.url'] ?? '').trim();
       const bilibiliBaseUrl = (s['bilibili_translate.base_url'] ?? '').trim();
       const bilibiliApiKey = (s['bilibili_translate.api_key'] ?? '').trim();
       const bilibiliModel = (s['bilibili_translate.model'] ?? '').trim();
-      const proxies: Partial<Record<TranslationSource, string>> = {
+      const proxies: Partial<Record<'bilibili' | 'google' | 'google2' | 'microsoft', string>> = {
         bilibili: getServiceProxy(s, 'bilibili_translate'),
         google: getServiceProxy(s, 'google_translate'),
-        deeplx: getServiceProxy(s, 'deeplx'),
+        google2: getServiceProxy(s, 'google_translate'),
+        microsoft: getServiceProxy(s, 'microsoft_translate'),
       };
 
       try {
@@ -335,7 +339,6 @@ export async function register(app: FastifyInstance): Promise<void> {
           from,
           to,
           source,
-          deeplxUrl,
           bilibiliBaseUrl,
           bilibiliApiKey,
           bilibiliModel,

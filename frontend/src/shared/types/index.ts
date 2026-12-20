@@ -284,7 +284,7 @@ export type CanvasNodeType =
   | 'zhihu_search'
   /** Wikipedia 检索节点：Wikipedia 官方公开词条检索 + 文章全文，结果以文本输出（文本工具，匿名无需密钥） */
   | 'wikipedia_search'
-  /** 文本翻译节点：Google 翻译 / DeepLX 多引擎翻译，支持随机源与自动降级（文本工具） */
+  /** 文本翻译节点：哔哩翻译 / Google / Google 2 / Edge 翻译多引擎，支持随机源与自动降级（文本工具） */
   | 'text_translation'
   /** 网络搜索节点：知乎全网 / Tavily / Exa / 豆包等多源网络检索 */
   | 'web_search'

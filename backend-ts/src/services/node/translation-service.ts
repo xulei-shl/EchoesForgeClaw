@@ -1,6 +1,6 @@
 import { fetchWithProxy } from '../platform/http-proxy.js';
 
-/** 本地地址不经过代理，避免代理不可达时挂死或干扰本地服务（如 localhost 的 DeepLX） */
+/** 本地地址不经过代理，避免代理不可达时挂死或干扰本地服务 */
 function isLocalUrl(url: string): boolean {
   try {
     const u = new URL(url);
@@ -19,59 +19,52 @@ export class TranslationError extends Error {
 
 const TRANSLATION_TIMEOUT_MS = 15_000;
 
+const TRANSLATION_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+
+/** Google 免费接口用 zh-CN / zh-TW，需要单独映射 */
 const GOOGLE_LAN_MAP: Record<string, string> = {
   'zh-Hans': 'zh-CN',
   'zh-Hant': 'zh-TW',
   auto: 'auto',
 };
 
-const DEEPLX_LAN_MAP: Record<string, string> = {
-  auto: '',
-  'zh-Hans': 'ZH',
-  'zh-Hant': 'ZH',
-  en: 'EN',
-  'en-Gb': 'EN-GB',
-  'en-Us': 'EN-US',
-  ja: 'JA',
-  ko: 'KO',
-  fr: 'FR',
-  es: 'ES',
-  pt: 'PT',
-  'pt-Br': 'PT-BR',
-  'pt-Pt': 'PT-PT',
-  de: 'DE',
-  it: 'IT',
-  ru: 'RU',
-  ar: 'AR',
-  tr: 'TR',
-  nl: 'NL',
-  pl: 'PL',
-  sv: 'SV',
-  da: 'DA',
-  fi: 'FI',
-  cs: 'CS',
-  ro: 'RO',
-  hu: 'HU',
-  el: 'EL',
-  id: 'ID',
-  vi: 'VI',
-  th: 'TH',
-  uk: 'UK',
-  bg: 'BG',
-  et: 'ET',
-  lt: 'LT',
-  lv: 'LV',
-  sl: 'SL',
-  sk: 'SK',
-  hr: 'HR',
-  nb: 'NB',
-  no: 'NB',
-};
+/** Edge 翻译接口用 zh-Hans / zh-Hant，auto 传空串 */
+function mapMicrosoftLang(lang: string, isSource: boolean): string {
+  const t = lang.trim();
+  if (isSource && (t === '' || t === 'auto')) return '';
+  if (t === 'zh-CN' || t === 'zh' || t === 'zh-Hans') return 'zh-Hans';
+  if (t === 'zh-TW' || t === 'zh-Hant') return 'zh-Hant';
+  return t;
+}
 
-const TRANSLATION_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+/** 带超时的统一请求封装 */
+async function requestWithTimeout(
+  url: string,
+  init: RequestInit,
+  proxy: string | undefined,
+  label: string,
+): Promise<Response> {
+  const effectiveProxy = proxy && !isLocalUrl(url) ? proxy : '';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TRANSLATION_TIMEOUT_MS);
+  try {
+    const res = await fetchWithProxy(url, { ...init, signal: controller.signal }, effectiveProxy);
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      const detail = body ? `: ${body.replace(/\s+/g, ' ').slice(0, 200)}` : '';
+      throw new TranslationError(`${label} HTTP ${res.status}${detail}`);
+    }
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-async function translateGoogle(
+/* -------------------------------------------------------------------------- */
+/* Google 直连（client=gtx）                                                   */
+/* -------------------------------------------------------------------------- */
+async function translateGoogleGtx(
   text: string,
   from: string,
   to: string,
@@ -79,103 +72,147 @@ async function translateGoogle(
 ): Promise<string> {
   const sl = GOOGLE_LAN_MAP[from] ?? from;
   const tl = GOOGLE_LAN_MAP[to] ?? to;
-  // 免费 JSON 接口（client=gtx），比抓取 /m 页面稳定：无需解析 HTML 与实体
-  const url = new URL('https://translate.google.com/translate_a/single');
-  url.searchParams.set('client', 'gtx');
-  url.searchParams.set('sl', sl);
-  url.searchParams.set('tl', tl);
-  url.searchParams.set('hl', tl);
-  url.searchParams.set('dt', 't');
-  url.searchParams.set('ie', 'UTF-8');
-  url.searchParams.set('oe', 'UTF-8');
-  url.searchParams.set('otf', '1');
-  url.searchParams.set('ssel', '0');
-  url.searchParams.set('tsel', '0');
-  url.searchParams.set('kc', '7');
-  url.searchParams.set('q', text);
+  const url = new URL('https://translate.googleapis.com/translate_a/single');
+  url.search = new URLSearchParams({ client: 'gtx', sl, dt: 't', tl }).toString();
 
-  const urlStr = url.toString();
-  const effectiveProxy = proxy && !isLocalUrl(urlStr) ? proxy : '';
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TRANSLATION_TIMEOUT_MS);
-  try {
-    const res = await fetchWithProxy(urlStr, {
-      method: 'GET',
+  const res = await requestWithTimeout(
+    url.toString(),
+    {
+      method: 'POST',
       headers: {
         'User-Agent': TRANSLATION_USER_AGENT,
-        'Accept': 'application/json,text/plain,*/*',
+        'Content-Type': 'application/x-www-form-urlencoded',
       },
-      signal: controller.signal,
-    }, effectiveProxy);
-    if (!res.ok) {
-      // 带上响应体片段（Google 反爬时是 "Sorry..." 页面），便于区分限流与参数错误
-      const body = await res.text().catch(() => '');
-      const detail = body ? `: ${body.replace(/\s+/g, ' ').slice(0, 200)}` : '';
-      throw new TranslationError(`Google Translate HTTP ${res.status}${detail}`);
-    }
-    let data: unknown;
-    try {
-      data = await res.json();
-    } catch {
-      throw new TranslationError('Google Translate: unexpected response format');
-    }
-    // 响应形如 [[["译文片段","原文片段",...],...], null, "en", ...]
-    const segments = Array.isArray(data) ? data[0] : undefined;
-    if (!Array.isArray(segments)) {
-      throw new TranslationError('Google Translate: unexpected response format');
-    }
-    const output = segments
-      .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-      .join('');
-    if (!output) {
-      throw new TranslationError('Google Translate: empty translation');
-    }
-    return output;
-  } finally {
-    clearTimeout(timer);
+      body: new URLSearchParams({ q: text }).toString(),
+    },
+    proxy,
+    'Google 翻译',
+  );
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new TranslationError('Google 翻译: unexpected response format');
   }
+  // 响应形如 [[["译文片段1","原文1",...],["译文片段2",...]], null, "en", ...]
+  const segments = Array.isArray(data) ? data[0] : undefined;
+  if (!Array.isArray(segments)) {
+    throw new TranslationError('Google 翻译: unexpected response format');
+  }
+  const output = segments
+    .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+    .join('');
+  if (!output) {
+    throw new TranslationError('Google 翻译: empty translation');
+  }
+  return output;
 }
 
-async function translateDeepLX(
+/* -------------------------------------------------------------------------- */
+/* Google2（translateHtml + 内嵌 key）                                         */
+/* -------------------------------------------------------------------------- */
+const GOOGLE2_KEY = 'AIzaSyATBXajvzQLTDHEQbcpq0Ihe0vWDHmO520';
+
+async function translateGoogle2(
   text: string,
   from: string,
   to: string,
-  deeplxUrl: string,
   proxy?: string,
 ): Promise<string> {
-  const sourceLang = DEEPLX_LAN_MAP[from] ?? from.toUpperCase();
-  const targetLang = DEEPLX_LAN_MAP[to] ?? to.toUpperCase();
-  const effectiveProxy = proxy && !isLocalUrl(deeplxUrl) ? proxy : '';
+  const sl = GOOGLE_LAN_MAP[from] ?? (from.trim() || 'auto');
+  const tl = GOOGLE_LAN_MAP[to] ?? to;
+  // protobuf 风格数组：[[[文本...], 源语言, 目标语言], "wt_lib"]
+  const body = [[[text], sl, tl], 'wt_lib'];
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TRANSLATION_TIMEOUT_MS);
-  try {
-    const res = await fetchWithProxy(deeplxUrl, {
+  const res = await requestWithTimeout(
+    'https://translate-pa.googleapis.com/v1/translateHtml',
+    {
       method: 'POST',
-      body: JSON.stringify({
-        source_lang: sourceLang,
-        target_lang: targetLang,
-        text: text,
-      }),
-      signal: controller.signal,
-    }, effectiveProxy);
-    if (!res.ok) {
-      throw new TranslationError(`DeepLX HTTP ${res.status}`);
-    }
-    const t = await res.json() as Record<string, unknown>;
-    if (t.translations) {
-      return (t.translations as Array<{ text: string }>).map((x) => x.text).join('\n');
-    }
-    if (t.data) {
-      return typeof t.data === 'string' ? t.data : (t.data as string[]).join('\n');
-    }
-    throw new TranslationError(`DeepLX: unexpected response ${JSON.stringify(t)}`);
-  } finally {
-    clearTimeout(timer);
+      headers: {
+        'User-Agent': TRANSLATION_USER_AGENT,
+        'Content-Type': 'application/json+protobuf',
+        'X-Goog-API-Key': GOOGLE2_KEY,
+      },
+      body: JSON.stringify(body),
+    },
+    proxy,
+    'Google 2',
+  );
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new TranslationError('Google 2: unexpected response format');
   }
+  const translated = Array.isArray(data) ? data[0] : undefined;
+  if (!Array.isArray(translated) || typeof translated[0] !== 'string') {
+    throw new TranslationError('Google 2: unexpected response format');
+  }
+  const output = translated[0].trim();
+  if (!output) {
+    throw new TranslationError('Google 2: empty translation');
+  }
+  return output;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Microsoft Edge（edge.microsoft.com）                                        */
+/* -------------------------------------------------------------------------- */
+async function translateMicrosoft(
+  text: string,
+  from: string,
+  to: string,
+  proxy?: string,
+): Promise<string> {
+  const url = new URL('https://edge.microsoft.com/translate/translatetext');
+  url.search = new URLSearchParams({
+    from: mapMicrosoftLang(from, true),
+    to: mapMicrosoftLang(to, false),
+    isEnterpriseClient: 'false',
+  }).toString();
+
+  const res = await requestWithTimeout(
+    url.toString(),
+    {
+      method: 'POST',
+      headers: {
+        'User-Agent': TRANSLATION_USER_AGENT,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([text]),
+    },
+    proxy,
+    'Edge 翻译',
+  );
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new TranslationError('Edge 翻译: unexpected response format');
+  }
+  const item = Array.isArray(data) ? data[0] : undefined;
+  const translations = item && typeof item === 'object'
+    ? (item as { translations?: unknown }).translations
+    : undefined;
+  if (!Array.isArray(translations)) {
+    throw new TranslationError('Edge 翻译: unexpected response format');
+  }
+  const output = translations
+    .map((t) => (t && typeof t === 'object' && typeof (t as { text?: unknown }).text === 'string' ? (t as { text: string }).text : ''))
+    .join('')
+    .trim();
+  if (!output) {
+    throw new TranslationError('Edge 翻译: empty translation');
+  }
+  return output;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 哔哩翻译（Index-Translate，OpenAI 兼容接口）                                 */
+/* -------------------------------------------------------------------------- */
 const BILIBILI_LAN_MAP: Record<string, string> = {
   'zh-hans': '中文',
   'zh-hant': '中文',
@@ -249,10 +286,6 @@ async function translateBilibili(
     : `请将以下文本翻译为${tgtName}，直接输出翻译结果，不要进行任何解释。\n\n${text.trim()}`;
 
   const url = `${baseUrl}/chat/completions`;
-  const effectiveProxy = proxy && !isLocalUrl(url) ? proxy : '';
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TRANSLATION_TIMEOUT_MS);
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -271,56 +304,55 @@ async function translateBilibili(
     chat_template_kwargs: { enable_thinking: false },
   };
 
+  const res = await requestWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    },
+    proxy,
+    '哔哩翻译',
+  );
+
+  let data: Record<string, unknown>;
   try {
-    const res = await fetchWithProxy(
-      url,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      },
-      effectiveProxy
-    );
-
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      const detail = body ? `: ${body.slice(0, 200)}` : '';
-      throw new TranslationError(`哔哩翻译 HTTP ${res.status}${detail}`);
-    }
-
-    const data = (await res.json()) as Record<string, unknown>;
-    const choices = data.choices as Array<{ message?: { content?: string } }> | undefined;
-    const content = choices?.[0]?.message?.content;
-    if (typeof content !== 'string') {
-      throw new TranslationError(`哔哩翻译响应格式错误: ${JSON.stringify(data).slice(0, 200)}`);
-    }
-
-    const output = stripThink(content);
-    if (!output) {
-      throw new TranslationError('哔哩翻译结果为空');
-    }
-    return output;
-  } finally {
-    clearTimeout(timer);
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    throw new TranslationError('哔哩翻译: unexpected response format');
   }
+  const choices = data.choices as Array<{ message?: { content?: string } }> | undefined;
+  const content = choices?.[0]?.message?.content;
+  if (typeof content !== 'string') {
+    throw new TranslationError(`哔哩翻译响应格式错误: ${JSON.stringify(data).slice(0, 200)}`);
+  }
+
+  const output = stripThink(content);
+  if (!output) {
+    throw new TranslationError('哔哩翻译结果为空');
+  }
+  return output;
 }
 
-export type TranslationSource = 'bilibili' | 'random' | 'google' | 'deeplx';
+/* -------------------------------------------------------------------------- */
+/* 统一入口                                                                    */
+/* -------------------------------------------------------------------------- */
+export type TranslationSource = 'bilibili' | 'google' | 'google2' | 'microsoft' | 'random';
+
+const SINGLE_SOURCES: Exclude<TranslationSource, 'random'>[] = ['bilibili', 'google', 'google2', 'microsoft'];
 
 export interface TranslationOptions {
   text: string;
   from: string;
   to: string;
   source?: TranslationSource | string;
-  deeplxUrl?: string;
   bilibiliBaseUrl?: string;
   bilibiliApiKey?: string;
   bilibiliModel?: string;
   /** 全局兜底代理 URL */
   proxy?: string;
-  /** 各翻译源独立代理配置（如 bilibili: 'http://...', google: 'http://...', deeplx: ''） */
-  proxies?: Partial<Record<TranslationSource, string>>;
+  /** 各翻译源独立代理配置（如 bilibili: 'http://...', google: 'http://...'） */
+  proxies?: Partial<Record<Exclude<TranslationSource, 'random'>, string>>;
 }
 
 export async function translateText(opts: TranslationOptions): Promise<{ output: string; source: string }> {
@@ -328,7 +360,6 @@ export async function translateText(opts: TranslationOptions): Promise<{ output:
     text,
     from,
     to,
-    deeplxUrl,
     bilibiliBaseUrl,
     bilibiliApiKey,
     bilibiliModel,
@@ -337,53 +368,45 @@ export async function translateText(opts: TranslationOptions): Promise<{ output:
   } = opts;
   if (!text.trim()) return { output: '', source: 'none' };
 
-  // 当前默认且统一执行哔哩翻译 (Index-Translate)
-  const effectiveProxy = proxies?.bilibili ?? proxy ?? '';
-  const output = await translateBilibili(text, from, to, {
-    baseUrl: bilibiliBaseUrl,
-    apiKey: bilibiliApiKey,
-    model: bilibiliModel,
-    proxy: effectiveProxy,
-  });
-  return { output, source: 'bilibili' };
-
-  /*
-  // =========================================================================
-  // 【备用历史逻辑】原 Google 翻译与 DeepLX 多引擎翻译（保留逻辑以备后续重新接入）
-  // =========================================================================
-  const hasDeepLX = !!deeplxUrl?.trim();
-  const availableSources: TranslationSource[] = ['google'];
-  if (hasDeepLX) availableSources.push('deeplx');
-
-  const trySource = async (src: TranslationSource): Promise<{ output: string; source: string }> => {
+  const runSource = async (
+    src: Exclude<TranslationSource, 'random'>,
+  ): Promise<{ output: string; source: string }> => {
     const p = proxies?.[src] ?? proxy ?? '';
+    if (src === 'bilibili') {
+      const output = await translateBilibili(text, from, to, {
+        baseUrl: bilibiliBaseUrl,
+        apiKey: bilibiliApiKey,
+        model: bilibiliModel,
+        proxy: p,
+      });
+      return { output, source: 'bilibili' };
+    }
     if (src === 'google') {
-      const out = await translateGoogle(text, from, to, p);
-      return { output: out, source: 'google' };
+      return { output: await translateGoogleGtx(text, from, to, p), source: 'google' };
     }
-    if (src === 'deeplx' && deeplxUrl?.trim()) {
-      const out = await translateDeepLX(text, from, to, deeplxUrl.trim(), p);
-      return { output: out, source: 'deeplx' };
+    if (src === 'google2') {
+      return { output: await translateGoogle2(text, from, to, p), source: 'google2' };
     }
-    throw new TranslationError(`翻译源 ${src} 不可用`);
+    return { output: await translateMicrosoft(text, from, to, p), source: 'microsoft' };
   };
 
   if (opts.source !== 'random') {
-    return trySource(opts.source as TranslationSource);
+    const src = SINGLE_SOURCES.includes(opts.source as Exclude<TranslationSource, 'random'>)
+      ? (opts.source as Exclude<TranslationSource, 'random'>)
+      : 'bilibili';
+    return runSource(src);
   }
 
-  const shuffled = [...availableSources].sort(() => Math.random() - 0.5);
-  let lastError: Error | null = null;
+  const shuffled = [...SINGLE_SOURCES].sort(() => Math.random() - 0.5);
+  const errors: string[] = [];
   for (const src of shuffled) {
     try {
-      return await trySource(src);
+      return await runSource(src);
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+      errors.push(err instanceof Error ? err.message : String(err));
     }
   }
-  throw lastError || new TranslationError('所有翻译源均失败');
-  // =========================================================================
-  */
+  throw new TranslationError(`全部翻译源均失败：${errors.join('；')}`);
 }
 
 export const COMMON_LANGUAGES = [

@@ -169,11 +169,6 @@ const DEFAULT_SETTINGS: Array<[string, string, string]> = [
     '知乎检索节点（知乎开发者平台开放 API）Access Secret（敏感，仅显示掩码；初始来自 .env，可在本页修改）',
   ],
   [
-    'deeplx.url',
-    '',
-    '文本翻译节点（DeepLX）服务器 URL，如 http://localhost:1188/translate（备用翻译源）',
-  ],
-  [
     'bilibili_translate.base_url',
     'https://index-translate.bilibili.com/v1',
     '文本翻译节点（哔哩翻译 Index-Translate）API 基础地址，兼容 OpenAI /v1 规范',
@@ -196,7 +191,12 @@ const DEFAULT_SETTINGS: Array<[string, string, string]> = [
   [
     'google_translate.use_proxy',
     'true',
-    'Google 翻译是否使用全局代理（true = 启用，false = 直连）',
+    'Google 翻译 / Google 2 是否使用全局代理（true = 启用，false = 直连）',
+  ],
+  [
+    'microsoft_translate.use_proxy',
+    'false',
+    'Edge 翻译是否使用全局代理（true = 启用，false = 直连；未配置默认直连）',
   ],
   [
     'http.proxy',

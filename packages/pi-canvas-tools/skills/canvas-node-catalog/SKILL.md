@@ -34,7 +34,7 @@ description: "33 个默认内置节点与 4 类受管 AI 节点的类型、端�
 | `weather` | 天气查询 | `text` (城市名) | `text` | 查询指定城市的天气状况（可连线上级文本节点输入城市） |
 | `zhihu_search` | 知乎检索 | `text` (关键词) | `text` | 知乎站内搜索 / 全网搜索 / 直答检索 |
 | `wikipedia_search` | Wikipedia 检索 | `text` (关键词) | `text` | Wikipedia 官方公开词条检索，获取条目全文或简介 |
-| `text_translation` | 文本翻译 | `text` (待译文本) | `text` | 多引擎翻译，支持 Google / DeepLX 自动降级 |
+| `text_translation` | 文本翻译 | `text` (待译文本) | `text` | 多引擎翻译，支持哔哩翻译 / Google / Google 2 / Edge 翻译 / 随机自动降级 |
 | `web_search` | 网络搜索 | `text` (关键词) | `text` | 多源全网网络检索（知乎全网 / Tavily / Exa 等） |
 
 ### 3. 多模态工具类节点（19 个）
@@ -151,7 +151,7 @@ description: "33 个默认内置节点与 4 类受管 AI 节点的类型、端�
 | `calendar` | `date` | `YYYY-MM-DD`，可留空 |
 | `zhihu_search` / `wikipedia_search` | `query`、`mode`/`language`、`limit` | 检索关键词与模式 |
 | `web_search` | `source`、`count` | `source`: `random`（默认；从后端已配置凭据的源里随机挑一个）/ `zhihu_global` 知乎全网 / `tavily` / `exa` / `anysearch` / `doubao`。**每源结果分开缓存**（`tabData[源]`），切源只换输出不会重检 |
-| `text_translation` | `source`、`from`、`to` | `source`: `random` / `google` / `deeplx` |
+| `text_translation` | `source`、`from`、`to` | `source`: `bilibili` / `google` / `google2` / `microsoft` / `random` |
 | `image_search` | `provider` | `provider`: `unsplash`（默认）/ `pixabay` / `nasa-image` |
 | `art_image_search` | `provider` | `provider`: `all`（默认，聚合全部已配置博物馆，结果按源轮转交错）/ 单馆：`met` / `rijks` / `artsmia` / `cleveland` / `smk` / `wellcome` / `nypl` / `smithsonian` / `paris` / `europeana` / `loc`（`nypl` / `smithsonian` / `paris` / `europeana` 需配置 Key，未配置选了会报 503） |
 

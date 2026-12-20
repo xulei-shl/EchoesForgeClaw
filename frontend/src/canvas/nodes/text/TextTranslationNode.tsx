@@ -12,7 +12,7 @@ import {
   SearchNodeEmptyView,
 } from '../_shared/SearchNodeScaffold';
 
-export type TranslationSource = 'bilibili' | 'random' | 'google' | 'deeplx';
+export type TranslationSource = 'bilibili' | 'google' | 'google2' | 'microsoft' | 'random';
 
 export interface TranslationRequest {
   text: string;
@@ -30,17 +30,23 @@ export interface TranslationTabData {
 
 export const SOURCE_OPTIONS: { value: TranslationSource; label: string }[] = [
   { value: 'bilibili', label: '哔哩翻译' },
-  // 原 Google 翻译与 DeepLX 备用选项（暂时隐藏注释，保留备用）
-  // { value: 'google', label: 'Google 翻译' },
-  // { value: 'deeplx', label: 'DeepLX' },
-  // { value: 'random', label: '随机' },
+  { value: 'google', label: 'Google 翻译' },
+  { value: 'google2', label: 'Google 2' },
+  { value: 'microsoft', label: 'Edge 翻译' },
+  { value: 'random', label: '随机' },
 ];
 
 export const SOURCE_LABEL: Record<string, string> = {
   bilibili: '哔哩翻译',
   google: 'Google 翻译',
-  deeplx: 'DeepLX',
+  google2: 'Google 2',
+  microsoft: 'Edge 翻译',
+  random: '随机',
 };
+
+export function isTranslationSource(value: unknown): value is TranslationSource {
+  return typeof value === 'string' && value in SOURCE_LABEL;
+}
 
 export const COMMON_LANGUAGES = [
   { value: 'auto', label: '自动检测' },
@@ -116,15 +122,13 @@ const TextTranslationNodeInner: React.FC<TextTranslationNodeProps> = ({
 }) => {
   const [fromLan, setFromLan] = useState(from);
   const [toLan, setToLan] = useState(to);
-  const effectiveSource = source === 'google' || source === 'deeplx' || source === 'random' ? 'bilibili' : source;
-  const [activeSource, setActiveSource] = useState<TranslationSource>(effectiveSource);
+  const [activeSource, setActiveSource] = useState<TranslationSource>(source);
   const [inputText, setInputText] = useState(inputTextProp);
 
   useEffect(() => { setFromLan(from); }, [from]);
   useEffect(() => { setToLan(to); }, [to]);
   useEffect(() => {
-    const nextSrc = source === 'google' || source === 'deeplx' || source === 'random' ? 'bilibili' : source;
-    setActiveSource(nextSrc);
+    setActiveSource(source);
   }, [source]);
   // 撤销 / 重做 / 历史恢复时同步草稿
   useEffect(() => { setInputText(inputTextProp); }, [inputTextProp]);
@@ -136,7 +140,7 @@ const TextTranslationNodeInner: React.FC<TextTranslationNodeProps> = ({
   const currentTab = useMemo<TranslationTabData>(
     () => ({
       ...TAB_INITIAL,
-      ...(tabData[activeSource] ?? tabData.bilibili ?? tabData.google ?? tabData.deeplx),
+      ...(tabData[activeSource] ?? tabData.bilibili),
     }),
     [tabData, activeSource],
   );
