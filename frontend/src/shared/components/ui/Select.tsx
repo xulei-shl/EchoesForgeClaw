@@ -37,7 +37,16 @@ export const Select: React.FC<SelectProps> = ({
   const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const triggerRef = useRef<HTMLDivElement>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // 关闭菜单并把焦点归还给触发按钮（键盘操作后浮层卸载不会把焦点丢到 body）
+  const closeMenu = (restoreFocus = true) => {
+    setIsOpen(false);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => triggerBtnRef.current?.focus({ preventScroll: true }));
+    }
+  };
 
   // 打开时按触发器实测位置锚定（fixed 定位不受祖先 overflow 裁剪影响）
   const openMenu = () => {
@@ -57,7 +66,7 @@ export const Select: React.FC<SelectProps> = ({
       const target = e.target as Node;
       // 触发器与 Portal 浮层均视为内部点击
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      setIsOpen(false);
+      closeMenu(false);
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -81,20 +90,28 @@ export const Select: React.FC<SelectProps> = ({
       if (filteredOptions.length === 1) {
         e.preventDefault();
         onChange(filteredOptions[0].value);
-        setIsOpen(false);
+        closeMenu();
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      setIsOpen(false);
+      closeMenu();
     }
   };
 
   return (
     <div className={clsx("relative", className)} ref={triggerRef}>
       <button
+        ref={triggerBtnRef}
         type="button"
         disabled={disabled}
-        onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
+        onClick={() => (isOpen ? closeMenu() : openMenu())}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && isOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeMenu();
+          }
+        }}
         aria-expanded={isOpen}
         aria-haspopup="listbox"
         className={clsx(
@@ -103,7 +120,10 @@ export const Select: React.FC<SelectProps> = ({
         )}
       >
         <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>
-        <ChevronDown size={14} className="ml-2 text-ink-faint shrink-0" />
+        <ChevronDown
+          size={14}
+          className={`ml-2 text-ink-faint shrink-0 transition-transform duration-150 ease-out ${isOpen ? 'rotate-180' : ''}`}
+        />
       </button>
       {/* 菜单是 document.body 下的 portal，若不拦截，点击选项时 pointerdown 会冒泡到 document，
           触发宿主弹层（如运行设置）的「点击外部关闭」，在 click 到达选项前就把弹层连同菜单卸载，
@@ -111,8 +131,9 @@ export const Select: React.FC<SelectProps> = ({
       {isOpen && menuPos && typeof document !== 'undefined' && createPortal(
         <div
           ref={menuRef}
+          role="listbox"
           style={{ position: 'fixed', top: menuPos.top, left: menuPos.left, width: menuPos.width }}
-          className="bg-paper border border-dashed border-paper-grid rounded-md shadow-md z-[10005] overflow-hidden max-h-60 origin-top animate-in fade-in zoom-in-95 duration-100 ease-out flex flex-col"
+          className="popover-enter bg-paper border border-dashed border-paper-grid rounded-md shadow-md z-[10005] overflow-hidden max-h-60 flex flex-col"
           onPointerDown={(e) => e.stopPropagation()}
         >
           {isSearchEnabled && (
@@ -124,6 +145,7 @@ export const Select: React.FC<SelectProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={searchPlaceholder}
+                  aria-label={searchPlaceholder}
                   autoFocus
                   className="w-full h-6.5 pl-5.5 pr-2 text-[11px] bg-paper-grid/20 border border-paper-grid rounded focus:outline-none focus:border-accent text-ink placeholder:text-ink-faint font-sans"
                   onKeyDown={handleSearchKeyDown}
@@ -140,9 +162,11 @@ export const Select: React.FC<SelectProps> = ({
                   <button
                     key={opt.value}
                     type="button"
+                    role="option"
+                    aria-selected={value === opt.value}
                     onClick={() => {
                       onChange(opt.value);
-                      setIsOpen(false);
+                      closeMenu();
                     }}
                     className={clsx(
                       "flex items-center justify-between w-full text-left transition-colors truncate",

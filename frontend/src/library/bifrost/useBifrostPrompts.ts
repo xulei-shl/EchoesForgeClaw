@@ -3,8 +3,16 @@ import { bifrostService } from '../../shared/services/bifrost';
 import { annotationService } from '../../shared/services/admin';
 import { useFeedback } from '../../shared/components/ui/FeedbackProvider';
 import type { BifrostFolder, BifrostPrompt } from '../../shared/types';
+import { formatLoadError } from './formatLoadError';
 
 const DEFAULT_PAGE_SIZE = 24;
+
+export interface BifrostPromptsInitialState {
+  folderId?: string;
+  q?: string;
+  ratingFilter?: string;
+  tagFilter?: string;
+}
 
 export interface UseBifrostPromptsOptions {
   pageSize?: number;
@@ -13,10 +21,12 @@ export interface UseBifrostPromptsOptions {
     total: number;
   }>;
   fetchFolders?: (params?: { force?: boolean }) => Promise<{ folders: BifrostFolder[] }>;
+  /** 初始筛选状态（用于从 URL 深链恢复，首屏直接按该条件拉取，避免二次闪烁） */
+  initial?: BifrostPromptsInitialState;
 }
 
 export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
-  const { pageSize = DEFAULT_PAGE_SIZE, fetchPrompts, fetchFolders } = options;
+  const { pageSize = DEFAULT_PAGE_SIZE, fetchPrompts, fetchFolders, initial } = options;
   const { showToast } = useFeedback();
 
   const [folders, setFolders] = useState<BifrostFolder[]>([]);
@@ -27,11 +37,11 @@ export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
 
-  const [folderId, setFolderId] = useState('');
-  const [q, setQ] = useState('');
-  const [debouncedQ, setDebouncedQ] = useState('');
-  const [ratingFilter, setRatingFilter] = useState('');
-  const [tagFilter, setTagFilter] = useState('');
+  const [folderId, setFolderId] = useState(initial?.folderId ?? '');
+  const [q, setQ] = useState(initial?.q ?? '');
+  const [debouncedQ, setDebouncedQ] = useState((initial?.q ?? '').trim());
+  const [ratingFilter, setRatingFilter] = useState(initial?.ratingFilter ?? '');
+  const [tagFilter, setTagFilter] = useState(initial?.tagFilter ?? '');
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const nextSkipRef = useRef(0);
@@ -84,7 +94,7 @@ export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
         nextSkipRef.current = (promptRes.prompts ?? []).length;
       } catch (e: any) {
         if (seq !== requestSeq.current) return;
-        setError(e?.message || '加载提示词失败，请重试');
+        setError(formatLoadError(e, '加载提示词失败，请重试'));
       } finally {
         if (seq === requestSeq.current) {
           setLoading(false);
@@ -93,7 +103,7 @@ export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
         }
       }
     },
-    [debouncedQ, fetchPage, folderId, pageSize]
+    [debouncedQ, fetchFolders, fetchPage, folderId, pageSize]
   );
 
   // 搜索词或文件夹变化时重置游标并重新加载
@@ -105,10 +115,13 @@ export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
   // 加载更多（流式触底加载）
   const loadMore = useCallback(async () => {
     if (loading || loadingMore || isRefreshing || items.length >= total) return;
+    const seq = requestSeq.current;
     const skip = nextSkipRef.current;
     setLoadingMore(true);
     try {
       const res = await fetchPage(skip, pageSize, folderId, debouncedQ, false);
+      // 筛选条件/刷新已切换：丢弃过期分页结果，避免旧关键词数据混入新列表
+      if (seq !== requestSeq.current) return;
       setItems((prev) => {
         const seen = new Set(prev.map((p) => p.id));
         const append = (res.prompts ?? []).filter((p) => !seen.has(p.id));
@@ -117,6 +130,7 @@ export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
       setTotal(res.total ?? 0);
       nextSkipRef.current = skip + (res.prompts ?? []).length;
     } catch (e: any) {
+      if (seq !== requestSeq.current) return;
       showToast(e?.message || '加载更多失败，请重试', { type: 'error' });
     } finally {
       setLoadingMore(false);
@@ -151,7 +165,7 @@ export function useBifrostPrompts(options: UseBifrostPromptsOptions = {}) {
         }
       }
     }
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [items]);
 
   // 快捷更新星级评分（乐观更新 + 失败回滚）

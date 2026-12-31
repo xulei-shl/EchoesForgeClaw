@@ -1,8 +1,9 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Boxes,
   CheckSquare,
+  CircleAlert,
   Download,
   FileText,
   FolderTree,
@@ -13,10 +14,11 @@ import {
   Search,
   Square,
   StickyNote,
+  X,
 } from 'lucide-react';
 import { Navbar } from '../../shared/components/layout/Navbar';
 import { bifrostService } from '../../shared/services/bifrost';
-import type { CachedBifrostSkill, SkillSelection } from '../../shared/types';
+import type { CachedBifrostSkill, PublicNote, SkillSelection } from '../../shared/types';
 import { Button } from '../../shared/components/ui/Button';
 import { Card } from '../../shared/components/ui/Card';
 import { Badge } from '../../shared/components/ui/Badge';
@@ -33,12 +35,37 @@ import { ViewToggle, type ViewMode } from '../../shared/components/ui/ViewToggle
 import { useAuth } from '../../shared/stores/authStore';
 import { useBifrostSkills } from './useBifrostSkills';
 import { SkillAnnotationPanel } from './SkillAnnotationPanel';
+import { formatLoadError } from './formatLoadError';
+
+type DetailTab = 'preview' | 'doc' | 'files';
+
+const VIEW_DEFAULT: ViewMode = 'list';
+const VIEW_STORAGE_KEY = 'bf-skills-view';
 
 export const BifrostSkillsPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useFeedback();
   const { user } = useAuth();
   const isLoggedIn = Boolean(user);
+
+  // 仅首帧读取一次 URL（刷新/分享恢复筛选），首屏直接按该条件拉取
+  const initialRef = useRef<{ q: string; rating: string; tag: string; view: ViewMode } | null>(null);
+  if (initialRef.current === null) {
+    let storedView: ViewMode | null = null;
+    try {
+      const v = localStorage.getItem(VIEW_STORAGE_KEY);
+      if (v === 'grid' || v === 'list') storedView = v;
+    } catch {}
+    const viewParam = searchParams.get('view');
+    initialRef.current = {
+      q: searchParams.get('q') ?? '',
+      rating: searchParams.get('rating') ?? '',
+      tag: searchParams.get('tag') ?? '',
+      view: viewParam === 'grid' || viewParam === 'list' ? viewParam : storedView ?? VIEW_DEFAULT,
+    };
+  }
+  const initial = initialRef.current;
 
   const {
     items: skills,
@@ -61,18 +88,22 @@ export const BifrostSkillsPage: React.FC = () => {
     load,
     updateRating: handleUpdateRating,
     saveNote: handleSaveNote,
-  } = useBifrostSkills();
+  } = useBifrostSkills({
+    initial: {
+      q: initial.q,
+      ratingFilter: initial.rating,
+      tagFilter: initial.tag,
+    },
+  });
 
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
 
-  const [viewMode, setViewMode] = useState<ViewMode>(
-    () => (localStorage.getItem('bf-skills-view') as ViewMode) || 'list'
-  );
+  const [viewMode, setViewMode] = useState<ViewMode>(initial.view);
 
   const handleViewModeChange = (nextMode: ViewMode) => {
     setViewMode(nextMode);
     try {
-      localStorage.setItem('bf-skills-view', nextMode);
+      localStorage.setItem(VIEW_STORAGE_KEY, nextMode);
     } catch {}
   };
 
@@ -80,23 +111,132 @@ export const BifrostSkillsPage: React.FC = () => {
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
 
   const [detail, setDetail] = useState<CachedBifrostSkill | null>(null);
-  const [detailTab, setDetailTab] = useState<'preview' | 'doc' | 'files'>('preview');
+  const [detailTab, setDetailTab] = useState<DetailTab>('preview');
+  const [visitedTabs, setVisitedTabs] = useState<Set<DetailTab>>(() => new Set<DetailTab>(['preview']));
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
   const [editingNoteTarget, setEditingNoteTarget] = useState<CachedBifrostSkill | null>(null);
 
-  /** 打开详情弹窗并补齐完整 SKILL.md 与文件树 */
-  const openDetail = useCallback(
-    async (s: CachedBifrostSkill) => {
-      setDetail(s);
+  // 完整详情缓存（SKILL.md 正文 + 文件树），避免每次打开都重新请求
+  const detailCacheRef = useRef(new Map<string, CachedBifrostSkill>());
+  const detailRequestRef = useRef(0);
+  const detailOpenRef = useRef(false);
+
+  // 手动刷新独立追踪：与搜索/筛选自动重载区分，保证同一时刻只有一个视觉指示器
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const handleRefresh = useCallback(async () => {
+    if (manualRefreshing) return;
+    setManualRefreshing(true);
+    try {
+      detailCacheRef.current.clear();
+      await load(true);
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [load, manualRefreshing]);
+
+  // 视图状态与 URL 双向同步（刷新不丢、链接可分享、前进/后退有效）
+  const filterParams = useMemo(() => {
+    const params = new URLSearchParams();
+    const trimmedQ = q.trim();
+    if (trimmedQ) params.set('q', trimmedQ);
+    if (ratingFilter) params.set('rating', ratingFilter);
+    if (tagFilter) params.set('tag', tagFilter);
+    if (viewMode !== VIEW_DEFAULT) params.set('view', viewMode);
+    return params.toString();
+  }, [q, ratingFilter, tagFilter, viewMode]);
+
+  // 双向同步：本地状态变化 → replace 写入 URL；浏览器前进/后退导致 URL 变化 → 回填本地状态
+  const prevFilterRef = useRef(filterParams);
+  const prevSearchRef = useRef(searchParams.toString());
+
+  useEffect(() => {
+    const current = searchParams.toString();
+    const stateChanged = filterParams !== prevFilterRef.current;
+    const urlChanged = current !== prevSearchRef.current;
+
+    if (stateChanged && filterParams !== current) {
+      setSearchParams(new URLSearchParams(filterParams), { replace: true });
+    } else if (urlChanged && current !== filterParams) {
+      const params = new URLSearchParams(current);
+      setQ(params.get('q') ?? '');
+      setRatingFilter(params.get('rating') ?? '');
+      setTagFilter(params.get('tag') ?? '');
+      const view = params.get('view');
+      setViewMode(view === 'grid' || view === 'list' ? view : VIEW_DEFAULT);
+    }
+
+    prevFilterRef.current = filterParams;
+    if (urlChanged) prevSearchRef.current = current;
+  }, [filterParams, searchParams, setSearchParams, setQ, setRatingFilter, setTagFilter, setViewMode]);
+
+  const hasActiveFilters = Boolean(q.trim() || ratingFilter || tagFilter);
+  const clearFilters = () => {
+    setQ('');
+    setRatingFilter('');
+    setTagFilter('');
+  };
+
+  const selectDetailTab = useCallback((tab: DetailTab) => {
+    setDetailTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    detailOpenRef.current = false;
+    detailRequestRef.current += 1;
+    setDetail(null);
+    setDetailError('');
+    setDetailLoading(false);
+  }, []);
+
+  /** 打开详情弹窗并补齐完整 SKILL.md 与文件树（带缓存与请求竞态保护） */
+  const openDetail = useCallback(async (s: CachedBifrostSkill) => {
+    if (!detailOpenRef.current) {
+      // 从列表首次打开：回到示例图 Tab；抽屉内左右切篇时保留用户当前 Tab
+      detailOpenRef.current = true;
       setDetailTab('preview');
-      try {
-        const full = await bifrostService.getSkillDetail(s.name);
-        setDetail((prev) => (prev && prev.name === s.name ? { ...prev, ...full } : prev));
-      } catch {
-        /* 离线等降级展示列表信息 */
-      }
-    },
-    []
-  );
+      setVisitedTabs(new Set<DetailTab>(['preview']));
+    }
+    setDetailError('');
+
+    const cached = detailCacheRef.current.get(s.name);
+    if (cached) {
+      // 命中缓存也要作废在途请求，避免旧请求失败时把错误提示写到当前已就绪的详情上
+      detailRequestRef.current += 1;
+      // 列表侧实时字段（评分/备注/标签）优先，内容字段（正文/文件树/示例图）复用缓存
+      setDetail({
+        ...cached,
+        ...s,
+        body: cached.body ?? s.body,
+        files: cached.files ?? s.files,
+        preview_image: cached.preview_image ?? s.preview_image,
+        public_notes: cached.public_notes ?? s.public_notes,
+      });
+      setDetailLoading(false);
+      return;
+    }
+
+    setDetail(s);
+    const req = ++detailRequestRef.current;
+    setDetailLoading(true);
+    try {
+      const full = await bifrostService.getSkillDetail(s.name);
+      if (req !== detailRequestRef.current) return;
+      detailCacheRef.current.set(s.name, full as CachedBifrostSkill);
+      setDetail((prev) => (prev && prev.name === s.name ? { ...prev, ...full } : prev));
+    } catch (e: any) {
+      if (req !== detailRequestRef.current) return;
+      setDetailError(formatLoadError(e, '完整详情加载失败，当前仅展示列表缓存信息'));
+    } finally {
+      if (req === detailRequestRef.current) setDetailLoading(false);
+    }
+  }, []);
 
   /** 打包下载 ZIP */
   const handleDownloadZip = async (skillName: string) => {
@@ -137,6 +277,58 @@ export const BifrostSkillsPage: React.FC = () => {
       setEditingNoteTarget(null);
     },
     [editingNoteTarget, handleSaveNote]
+  );
+
+  // 稳定回调：避免父组件每次重渲染都向 SkillAnnotationPanel 传入新函数引用
+  const detailName = detail?.name;
+  const handleDetailAnnotationChange = useCallback(
+    (annot: { rating: number; note: string; isPublic: boolean }) => {
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              user_rating: annot.rating,
+              user_note: annot.note,
+              note: annot.note,
+              is_public: annot.isPublic,
+            }
+          : prev
+      );
+      if (!detailName) return;
+      setSkills((prev) =>
+        prev.map((s) =>
+          s.name === detailName
+            ? {
+                ...s,
+                user_rating: annot.rating,
+                user_note: annot.note,
+                note: annot.note,
+                is_public: annot.isPublic,
+              }
+            : s
+        )
+      );
+    },
+    [detailName, setSkills]
+  );
+
+  const handleDetailTagsChange = useCallback(
+    (newTags: string[]) => {
+      setDetail((prev) => (prev ? { ...prev, tags: newTags } : prev));
+      if (!detailName) return;
+      setSkills((prev) => prev.map((s) => (s.name === detailName ? { ...s, tags: newTags } : s)));
+    },
+    [detailName, setSkills]
+  );
+
+  const handleDetailPublicNotesChange = useCallback(
+    (notes: PublicNote[]) => {
+      setDetail((prev) => (prev ? { ...prev, public_notes: notes } : prev));
+      if (!detailName) return;
+      const cached = detailCacheRef.current.get(detailName);
+      if (cached) detailCacheRef.current.set(detailName, { ...cached, public_notes: notes });
+    },
+    [detailName]
   );
 
   // 当前详情在筛选结果中的索引，用于抽屉内上一条/下一条连续检视
@@ -250,27 +442,38 @@ export const BifrostSkillsPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* 批量载入画板按钮（仅登录用户可用） */}
-            {isLoggedIn && selectedNames.size > 0 && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleLoadSkillsToCanvas(selectedSkills)}
-                className="flex items-center gap-1.5 shadow-sm"
+            {/* 批量载入画板按钮（仅登录用户可用；常驻占位避免出现/消失引起标题栏跳动） */}
+            {isLoggedIn && (
+              <div
+                aria-hidden={selectedNames.size === 0}
+                className={`transition-[opacity,translate] duration-200 ease-out ${
+                  selectedNames.size > 0 ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-2 pointer-events-none'
+                }`}
               >
-                <PlusCircle size={14} />
-                载入画板 (<span className="tabular-nums font-mono">{selectedNames.size}</span>)
-              </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => handleLoadSkillsToCanvas(selectedSkills)}
+                  disabled={selectedNames.size === 0}
+                  tabIndex={selectedNames.size === 0 ? -1 : undefined}
+                  className="flex items-center justify-center gap-1.5 shadow-sm min-w-[7.5rem]"
+                >
+                  <PlusCircle size={14} />
+                  载入画板 (<span className="tabular-nums font-mono">{selectedNames.size}</span>)
+                </Button>
+              </div>
             )}
 
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => void load(true)}
+              onClick={() => void handleRefresh()}
+              disabled={manualRefreshing}
+              aria-busy={manualRefreshing || undefined}
               title="刷新（强制获取最新信息）"
               className="flex items-center gap-1.5"
             >
-              <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
+              <RefreshCw size={14} className={manualRefreshing ? 'animate-spin' : ''} />
               刷新
             </Button>
           </div>
@@ -288,8 +491,26 @@ export const BifrostSkillsPage: React.FC = () => {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜索 Skill 名称或功能描述…"
-              className="pl-9"
+              aria-label="搜索 Skill"
+              className="pl-9 pr-9"
             />
+            {isRefreshing && !manualRefreshing ? (
+              <Loader2
+                size={14}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-accent animate-spin pointer-events-none"
+                aria-hidden="true"
+              />
+            ) : q ? (
+              <button
+                type="button"
+                onClick={() => setQ('')}
+                aria-label="清除搜索词"
+                title="清除搜索词"
+                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-faint hover:text-ink hover:bg-paper-grid/40 active:scale-[0.96] transition-[color,background-color,scale] duration-150"
+              >
+                <X size={14} />
+              </button>
+            ) : null}
           </div>
 
           {/* 打标筛选（按星级/备注，仅登录用户有个人标注时展示） */}
@@ -321,14 +542,11 @@ export const BifrostSkillsPage: React.FC = () => {
             ]}
           />
 
-          {(q || (isLoggedIn && ratingFilter) || tagFilter) && (
+          {hasActiveFilters && (
             <button
-              onClick={() => {
-                setQ('');
-                setRatingFilter('');
-                setTagFilter('');
-              }}
-              className="text-sm text-accent hover:text-accent-hover font-sans active:scale-[0.96] transition-colors"
+              type="button"
+              onClick={clearFilters}
+              className="h-9 px-2 rounded-md text-sm text-accent hover:text-accent-hover hover:bg-accent/5 font-sans active:scale-[0.96] transition-[color,background-color,scale] duration-150"
             >
               清除筛选
             </button>
@@ -343,32 +561,36 @@ export const BifrostSkillsPage: React.FC = () => {
                     type="button"
                     disabled={filteredItems.length === 0}
                     onClick={handleToggleSelectAll}
-                    className={`text-xs font-sans flex items-center gap-1 transition-all ${
+                    aria-pressed={filteredItems.length > 0 && filteredItems.every((s) => selectedNames.has(s.name))}
+                    className={`h-7 px-1 rounded-md text-xs font-sans flex items-center gap-1 transition-[color,background-color,scale] duration-150 ${
                       filteredItems.length === 0
                         ? 'text-ink-faint/50 cursor-not-allowed'
-                        : 'text-ink-light hover:text-accent active:scale-[0.96]'
+                        : 'text-ink-light hover:text-accent hover:bg-accent/5 active:scale-[0.96]'
                     }`}
                   >
                     {filteredItems.length > 0 && filteredItems.every((s) => selectedNames.has(s.name)) ? (
                       <>
-                        <CheckSquare size={14} className="text-accent" /> 取消全选
+                        <CheckSquare size={14} key="checked" className="icon-pop text-accent" /> 取消全选
                       </>
                     ) : (
                       <>
-                        <Square size={14} /> 全选已载入
+                        <Square size={14} key="unchecked" className="icon-pop" /> 全选已载入
                       </>
                     )}
                   </button>
 
-                  {selectedNames.size > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedNames(new Set())}
-                      className="text-xs text-ink-faint hover:text-error font-sans active:scale-[0.96] transition-colors ml-1"
-                    >
-                      清空已选
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNames(new Set())}
+                    disabled={selectedNames.size === 0}
+                    aria-hidden={selectedNames.size === 0}
+                    tabIndex={selectedNames.size === 0 ? -1 : undefined}
+                    className={`h-7 px-1 rounded-md text-xs text-ink-faint hover:text-error font-sans active:scale-[0.96] transition-[opacity,color,scale] duration-150 ${
+                      selectedNames.size > 0 ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                    }`}
+                  >
+                    清空已选
+                  </button>
                 </>
               )}
 
@@ -380,57 +602,111 @@ export const BifrostSkillsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* 加载骨架屏 */}
-        {loading && skills.length === 0 && (
-          viewMode === 'grid' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4.5">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="p-4 rounded-[20px] border border-dashed border-paper-grid bg-node-bg space-y-3 animate-pulse">
-                  <div className="h-5 w-2/5 bg-paper-grid/50 rounded" />
-                  <div className="h-4 w-full bg-paper-grid/30 rounded" />
-                  <div className="h-3 w-4/5 bg-paper-grid/25 rounded" />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="p-3 rounded-xl border border-dashed border-paper-grid bg-node-bg flex items-center gap-3.5 animate-pulse">
-                  <div className="w-5 h-5 rounded bg-paper-grid/40 shrink-0" />
-                  <div className="w-48 sm:w-56 shrink-0 space-y-1.5">
-                    <div className="w-32 h-4 rounded bg-paper-grid/50" />
-                    <div className="w-24 h-3.5 rounded bg-paper-grid/35" />
-                    <div className="w-20 h-3 rounded bg-paper-grid/25" />
+        {/* 无障碍状态播报（单一 live region） */}
+        <div className="sr-only" role="status" aria-live="polite">
+          {loading
+            ? '正在加载技能'
+            : isRefreshing
+              ? '正在更新技能列表'
+              : loadingMore
+                ? '正在加载更多技能'
+                : `${filteredItems.length} 条结果`}
+        </div>
+
+        {/* 加载骨架屏（严格匹配真实卡片布局，避免加载完成跳动；空列表重试期间同样展示） */}
+        {skills.length === 0 && (loading || isRefreshing) && (
+          <div aria-hidden="true">
+            {viewMode === 'grid' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4.5">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="p-4 rounded-[20px] border border-dashed border-paper-grid bg-node-bg animate-pulse">
+                    <div className="h-5 w-2/5 rounded bg-paper-grid/50" />
+                    <div className="mt-2 h-5 flex items-center justify-between">
+                      <div className="h-4 w-20 rounded bg-paper-grid/30" />
+                      <div className="h-3 w-14 rounded bg-paper-grid/25" />
+                    </div>
+                    <div className="mt-2 h-9 space-y-1.5">
+                      <div className="h-3.5 w-full rounded bg-paper-grid/30" />
+                      <div className="h-3.5 w-4/5 rounded bg-paper-grid/25" />
+                    </div>
+                    <div className="mt-2 h-6 flex items-center justify-between">
+                      <div className="h-4 w-14 rounded bg-paper-grid/25" />
+                      <div className="h-4 w-12 rounded bg-paper-grid/25" />
+                    </div>
+                    <div className="mt-2 pt-2.5 border-t border-paper-grid/40 flex items-center justify-between">
+                      <div className="h-3 w-20 rounded bg-paper-grid/25" />
+                      <div className="h-7 w-16 rounded bg-paper-grid/30" />
+                    </div>
                   </div>
-                  <div className="flex-1 h-3.5 rounded bg-paper-grid/30 hidden md:block" />
-                  <div className="w-20 h-6 rounded bg-paper-grid/30 shrink-0" />
-                </div>
-              ))}
-            </div>
-          )
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="p-3 rounded-xl border border-dashed border-paper-grid bg-node-bg flex items-center gap-3.5 animate-pulse">
+                    <div className="w-5 h-5 rounded bg-paper-grid/40 shrink-0" />
+                    <div className="w-48 sm:w-56 shrink-0 space-y-1.5">
+                      <div className="w-32 h-4 rounded bg-paper-grid/50" />
+                      <div className="w-24 h-3.5 rounded bg-paper-grid/35" />
+                      <div className="w-20 h-3 rounded bg-paper-grid/25" />
+                    </div>
+                    <div className="flex-1 h-3.5 rounded bg-paper-grid/30 hidden md:block" />
+                    <div className="w-20 h-6 rounded bg-paper-grid/30 shrink-0" />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
-        {/* 错误提示 */}
+        {/* 错误提示（首屏失败：就地持久化并可重试） */}
         {error && skills.length === 0 && (
-          <Card className="py-12 flex flex-col items-center gap-3 text-center">
-            <span className="text-sm text-error font-sans">{error}</span>
-            <Button variant="secondary" size="sm" onClick={() => void load(true)}>
-              <RefreshCw size={14} className="mr-1.5" />
+          <Card className="py-12 flex flex-col items-center gap-3 text-center" role="alert">
+            <span className="flex items-center gap-1.5 text-sm text-error font-sans">
+              <CircleAlert size={15} />
+              {error}
+            </span>
+            <Button variant="secondary" size="sm" onClick={() => void handleRefresh()} isLoading={manualRefreshing}>
               重新加载
             </Button>
           </Card>
         )}
 
+        {/* 已有内容时的刷新失败：保留旧列表，就地提示并可重试 */}
+        {error && skills.length > 0 && (
+          <div
+            role="alert"
+            className="mb-4 flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-error/30 bg-error/5 text-xs text-error font-sans"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <CircleAlert size={14} className="shrink-0" />
+              <span className="truncate">{error}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              className="shrink-0 underline underline-offset-2 hover:no-underline transition-colors"
+            >
+              重试
+            </button>
+          </div>
+        )}
+
         {/* Skills 内容区（网格 vs 高密度列表） */}
-        {(skills.length > 0 || (!loading && !error)) && (
-          <div>
+        {(skills.length > 0 || (!loading && !isRefreshing && !error)) && (
+          <div aria-busy={loading || isRefreshing || loadingMore || undefined}>
             {filteredItems.length === 0 ? (
               <Card className="py-16 flex flex-col items-center gap-3 text-center">
                 <Boxes size={40} strokeWidth={1} className="text-ink-faint" />
                 <p className="font-serif text-base text-ink">没有找到匹配的 Skill</p>
                 <p className="text-sm text-ink-light font-sans">
-                  {q.trim() || ratingFilter ? '尝试调整或清除搜索条件' : '暂无可用 Skills'}
+                  {hasActiveFilters ? '尝试调整或清除搜索条件' : '暂无可用 Skills'}
                 </p>
+                {hasActiveFilters && (
+                  <Button variant="secondary" size="sm" onClick={clearFilters} className="mt-1">
+                    清除筛选条件
+                  </Button>
+                )}
               </Card>
             ) : viewMode === 'grid' ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4.5">
@@ -443,7 +719,7 @@ export const BifrostSkillsPage: React.FC = () => {
                   return (
                     <Card
                       key={s.name}
-                      className={`p-4 rounded-[20px] transition-[border-color,box-shadow,background-color,transform] duration-200 ease-out flex flex-col group relative ${
+                      className={`p-4 rounded-[20px] transition-[border-color,background-color,translate] duration-200 ease-out flex flex-col group relative ${
                         isChecked
                           ? 'border-accent ring-1 ring-accent/30 bg-accent-surface/10'
                           : 'hover:border-accent/40 hover:shadow-md hover:-translate-y-0.5'
@@ -455,26 +731,29 @@ export const BifrostSkillsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => toggleSelect(s.name)}
-                            className="h-6 w-6 -ml-0.5 flex items-center justify-center rounded-md hover:bg-paper-grid/40 text-ink-light hover:text-accent active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out shrink-0"
+                            aria-label={isChecked ? `取消选择 ${s.name}` : `选择 ${s.name}`}
+                            aria-pressed={isChecked}
+                            className="relative h-7 w-7 -ml-1 flex items-center justify-center rounded-md hover:bg-paper-grid/40 active:scale-[0.96] after:absolute after:-inset-1 after:content-[''] transition-[background-color,color,scale] duration-150 ease-out shrink-0"
                             title={isChecked ? '取消选择' : '勾选此项'}
                           >
                             {isChecked ? (
-                              <CheckSquare size={16} className="text-accent" />
+                              <CheckSquare key="checked" size={16} className="icon-pop text-accent" />
                             ) : (
-                              <Square size={16} className="text-ink-faint group-hover:text-ink-light" />
+                              <Square key="unchecked" size={16} className="icon-pop text-ink-faint group-hover:text-ink-light" />
                             )}
                           </button>
                         )}
 
-                        <div
-                          className="flex-1 min-w-0 cursor-pointer"
+                        <button
+                          type="button"
+                          className="flex-1 min-w-0 text-left cursor-pointer"
                           onClick={() => void openDetail(s)}
                           title={s.name}
                         >
-                          <p className="font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors">
+                          <span className="block font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors">
                             {s.name}
-                          </p>
-                        </div>
+                          </span>
+                        </button>
                       </div>
 
                       {/* 第 2 行：核心元数据行（版本/缓存 Badge 居左，打星 RatingStars 居右两极平衡） */}
@@ -601,7 +880,8 @@ export const BifrostSkillsPage: React.FC = () => {
                             type="button"
                             onClick={() => void handleDownloadZip(s.name)}
                             disabled={isDownloading}
-                            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out disabled:opacity-50"
+                            aria-label={`打包下载「${s.name}」`}
+                            className="relative h-8 w-8 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] after:absolute after:-inset-1 after:content-[''] transition-[background-color,color,scale] duration-150 ease-out disabled:opacity-50"
                             title="打包下载 Skill (.zip)"
                           >
                             {isDownloading ? (
@@ -642,7 +922,7 @@ export const BifrostSkillsPage: React.FC = () => {
                     <div
                       key={s.name}
                       onClick={() => void openDetail(s)}
-                      className={`p-3 rounded-xl border border-dashed border-paper-grid transition-[border-color,box-shadow,background-color] duration-150 ease-out flex items-center gap-3.5 cursor-pointer group ${
+                      className={`p-3 rounded-xl border border-dashed border-paper-grid transition-[border-color,background-color] duration-150 ease-out flex items-center gap-3.5 cursor-pointer group ${
                         isChecked
                           ? 'border-accent bg-accent-surface/15 ring-1 ring-accent/30'
                           : 'bg-node-bg hover:border-accent/40 hover:shadow-xs'
@@ -654,13 +934,15 @@ export const BifrostSkillsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => toggleSelect(s.name)}
-                            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-paper-grid/50 text-ink-light hover:text-accent active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out"
+                            aria-label={isChecked ? `取消选择 ${s.name}` : `选择 ${s.name}`}
+                            aria-pressed={isChecked}
+                            className="relative h-8 w-8 flex items-center justify-center rounded-md hover:bg-paper-grid/50 active:scale-[0.96] after:absolute after:-inset-1 after:content-[''] transition-[background-color,color,scale] duration-150 ease-out"
                             title={isChecked ? '取消选择' : '勾选此项'}
                           >
                             {isChecked ? (
-                              <CheckSquare size={17} className="text-accent" />
+                              <CheckSquare key="checked" size={17} className="icon-pop text-accent" />
                             ) : (
-                              <Square size={17} className="text-ink-faint group-hover:text-ink-light" />
+                              <Square key="unchecked" size={17} className="icon-pop text-ink-faint group-hover:text-ink-light" />
                             )}
                           </button>
                         </div>
@@ -669,9 +951,17 @@ export const BifrostSkillsPage: React.FC = () => {
                       {/* 技能名称与状态徽标（纯粹双行：1行名称单行截断，2行状态徽标；时间移至右侧详情面板） */}
                       <div className="w-44 sm:w-52 shrink-0 min-w-0 flex flex-col justify-center gap-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors" title={s.name}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openDetail(s);
+                            }}
+                            className="block min-w-0 max-w-full text-left font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors"
+                            title={s.name}
+                          >
                             {s.name}
-                          </span>
+                          </button>
                         </div>
                         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                           {isCached ? (
@@ -757,7 +1047,8 @@ export const BifrostSkillsPage: React.FC = () => {
                           type="button"
                           onClick={() => void handleDownloadZip(s.name)}
                           disabled={isDownloading}
-                          className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out disabled:opacity-50"
+                          aria-label={`打包下载「${s.name}」`}
+                          className="relative h-8 w-8 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] after:absolute after:-inset-1 after:content-[''] transition-[background-color,color,scale] duration-150 ease-out disabled:opacity-50"
                           title="打包下载 Skill (.zip)"
                         >
                           {isDownloading ? (
@@ -804,7 +1095,7 @@ export const BifrostSkillsPage: React.FC = () => {
         {/* 详情侧边栏抽屉 */}
         <Drawer
           isOpen={!!detail}
-          onClose={() => setDetail(null)}
+          onClose={closeDetail}
           title="Skill 详情"
           hasPrev={hasPrev}
           hasNext={hasNext}
@@ -816,7 +1107,7 @@ export const BifrostSkillsPage: React.FC = () => {
           footer={
             detail ? (
               <>
-                <Button variant="ghost" onClick={() => setDetail(null)}>
+                <Button variant="ghost" onClick={closeDetail}>
                   关闭
                 </Button>
                 <Button
@@ -837,7 +1128,7 @@ export const BifrostSkillsPage: React.FC = () => {
                     variant="primary"
                     onClick={() => {
                       handleLoadSkillsToCanvas([detail]);
-                      setDetail(null);
+                      closeDetail();
                     }}
                     className="flex items-center gap-1.5"
                   >
@@ -884,53 +1175,49 @@ export const BifrostSkillsPage: React.FC = () => {
                 )}
               </div>
 
+              {/* 完整详情（正文/文件树）加载反馈与就地重试 */}
+              {detailLoading && (
+                <div role="status" className="flex items-center gap-2 text-xs text-ink-light font-sans">
+                  <Loader2 size={14} className="animate-spin text-accent" />
+                  正在加载完整文档与文件树…
+                </div>
+              )}
+              {detailError && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-error/30 bg-error/5 text-xs text-error font-sans"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <CircleAlert size={14} className="shrink-0" />
+                    <span className="truncate">{detailError}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void openDetail(detail)}
+                    className="shrink-0 underline underline-offset-2 hover:no-underline transition-colors"
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
+
               {/* 独立模块化：全局标准分类 + 个人私有评星备忘 + 团队公开经验交流面板 */}
               <SkillAnnotationPanel
                 skill={detail}
                 candidateTags={availableTags}
-                onAnnotationChange={(annot) => {
-                  setDetail((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          user_rating: annot.rating,
-                          user_note: annot.note,
-                          note: annot.note,
-                          is_public: annot.isPublic,
-                        }
-                      : prev
-                  );
-                  setSkills((prev) =>
-                    prev.map((s) =>
-                      s.name === detail.name
-                        ? {
-                            ...s,
-                            user_rating: annot.rating,
-                            user_note: annot.note,
-                            note: annot.note,
-                            is_public: annot.isPublic,
-                          }
-                        : s
-                    )
-                  );
-                }}
-                onTagsChange={(newTags) => {
-                  setDetail((prev) => (prev ? { ...prev, tags: newTags } : prev));
-                  setSkills((prev) =>
-                    prev.map((s) => (s.name === detail.name ? { ...s, tags: newTags } : s))
-                  );
-                }}
-                onPublicNotesChange={(notes) => {
-                  setDetail((prev) => (prev ? { ...prev, public_notes: notes } : prev));
-                }}
+                onAnnotationChange={handleDetailAnnotationChange}
+                onTagsChange={handleDetailTagsChange}
+                onPublicNotesChange={handleDetailPublicNotesChange}
               />
 
-              {/* 详情选项卡：示例图 vs 文档预览 vs 文件列表 */}
+              {/* 详情选项卡：示例图 vs 文档预览 vs 文件列表（访问后保持挂载，切换零重解析） */}
               <div className="space-y-2">
-                <div className="flex items-center gap-2 border-b border-paper-grid">
+                <div className="flex items-center gap-2 border-b border-paper-grid" role="tablist" aria-label="Skill 详情视图">
                   <button
                     type="button"
-                    onClick={() => setDetailTab('preview')}
+                    role="tab"
+                    aria-selected={detailTab === 'preview'}
+                    onClick={() => selectDetailTab('preview')}
                     className={`pb-2 px-1 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 ${
                       detailTab === 'preview'
                         ? 'border-accent text-accent'
@@ -941,7 +1228,9 @@ export const BifrostSkillsPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDetailTab('doc')}
+                    role="tab"
+                    aria-selected={detailTab === 'doc'}
+                    onClick={() => selectDetailTab('doc')}
                     className={`pb-2 px-1 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 ${
                       detailTab === 'doc'
                         ? 'border-accent text-accent'
@@ -952,7 +1241,9 @@ export const BifrostSkillsPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDetailTab('files')}
+                    role="tab"
+                    aria-selected={detailTab === 'files'}
+                    onClick={() => selectDetailTab('files')}
                     className={`pb-2 px-1 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 ${
                       detailTab === 'files'
                         ? 'border-accent text-accent'
@@ -964,27 +1255,33 @@ export const BifrostSkillsPage: React.FC = () => {
                 </div>
 
                 {/* 示例图展示区（只读查看 + 点击全屏放大） */}
-                {detailTab === 'preview' && (
-                  <SkillPreviewPanel
-                    skillName={detail.name}
-                    previewImage={detail.preview_image}
-                    readOnly
-                  />
+                {visitedTabs.has('preview') && (
+                  <div role="tabpanel" hidden={detailTab !== 'preview'}>
+                    <SkillPreviewPanel
+                      skillName={detail.name}
+                      previewImage={detail.preview_image}
+                      readOnly
+                    />
+                  </div>
                 )}
 
                 {/* SKILL.md 文档区（内置双速渐进高亮，毫秒级即刻挂载，无需多余延迟） */}
-                {detailTab === 'doc' && (
-                  <MarkdownViewer
-                    content={detail.body}
-                    emptyText="（暂无 SKILL.md 文档）"
-                    copyable
-                    className="max-h-[460px]"
-                  />
+                {visitedTabs.has('doc') && (
+                  <div role="tabpanel" hidden={detailTab !== 'doc'}>
+                    <MarkdownViewer
+                      content={detail.body}
+                      emptyText="（暂无 SKILL.md 文档）"
+                      copyable
+                      className="max-h-[460px]"
+                    />
+                  </div>
                 )}
 
                 {/* 文件树列表区（树形结构 + 默认文件夹折叠 + 即时搜索） */}
-                {detailTab === 'files' && (
-                  <SkillFileTree files={detail.files} maxHeightClass="max-h-[460px]" />
+                {visitedTabs.has('files') && (
+                  <div role="tabpanel" hidden={detailTab !== 'files'}>
+                    <SkillFileTree files={detail.files} maxHeightClass="max-h-[460px]" />
+                  </div>
                 )}
               </div>
             </div>

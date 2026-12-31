@@ -1,12 +1,9 @@
-import React from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from '../shared/stores/authStore';
 import { FeedbackProvider } from '../shared/components/ui/FeedbackProvider';
 import HomePage from './routes/HomePage';
 import LoginPage from './routes/LoginPage';
-
-import CanvasPage from './routes/CanvasPage';
-import GalleryPage from './routes/GalleryPage';
 import AdminLayout from '../admin/AdminLayout';
 import UsersPage from '../admin/pages/UsersPage';
 import LlmConfigsPage from '../admin/pages/LlmConfigsPage';
@@ -17,9 +14,33 @@ import NodeConfigsPage from '../admin/pages/NodeConfigsPage';
 import FastClawAgentsPage from '../admin/pages/FastClawAgentsPage';
 import SkillAgentConfigsPage from '../admin/pages/SkillAgentConfigsPage';
 import SettingsPage from '../admin/pages/SettingsPage';
-import UserBifrostPromptsPage from '../library/bifrost/BifrostPromptsPage';
-import UserBifrostSkillsPage from '../library/bifrost/BifrostSkillsPage';
-import { MascotWidget } from '../canvas/components/mascot';
+
+// 重型路由与库页面按需加载：避免画布/画廊/吉祥物代码阻塞提示词与技能页首屏
+const CanvasPage = lazy(() => import('./routes/CanvasPage'));
+const GalleryPage = lazy(() => import('./routes/GalleryPage'));
+const UserBifrostPromptsPage = lazy(() => import('../library/bifrost/BifrostPromptsPage'));
+const UserBifrostSkillsPage = lazy(() => import('../library/bifrost/BifrostSkillsPage'));
+const MascotWidget = lazy(() =>
+  import('../canvas/components/mascot').then((m) => ({ default: m.MascotWidget }))
+);
+
+/** 路由级 Suspense 兜底：超过 280ms 仍未就绪才显示文案，避免极短等待闪烁 */
+const RouteFallback: React.FC = () => {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShow(true), 280);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className="min-h-screen bg-paper flex items-center justify-center" aria-busy="true">
+      {show && (
+        <span role="status" className="text-sm text-ink-faint font-sans">
+          加载中…
+        </span>
+      )}
+    </div>
+  );
+};
 
 // 路由守卫：未登录时跳转登录页，登录后回到原页面
 const PrivateRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -130,7 +151,11 @@ const AuthenticatedMascotWidget: React.FC = () => {
   if (!user) {
     return null;
   }
-  return <MascotWidget />;
+  return (
+    <Suspense fallback={null}>
+      <MascotWidget />
+    </Suspense>
+  );
 };
 
 const App: React.FC = () => {
@@ -138,7 +163,9 @@ const App: React.FC = () => {
     <AuthProvider>
       <FeedbackProvider>
         <Router>
-          <AppRoutes />
+          <Suspense fallback={<RouteFallback />}>
+            <AppRoutes />
+          </Suspense>
           {/* 仅登录用户可见的吉祥物小组件 */}
           <AuthenticatedMascotWidget />
         </Router>

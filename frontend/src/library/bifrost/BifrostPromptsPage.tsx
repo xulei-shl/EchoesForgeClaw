@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
+  CircleAlert,
   Copy,
   ImageOff,
   Loader2,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   Search,
   StickyNote,
+  X,
 } from 'lucide-react';
 import { PhotoProvider, PhotoView } from 'react-photo-view';
 import 'react-photo-view/dist/react-photo-view.css';
@@ -30,11 +32,34 @@ import { useAuth } from '../../shared/stores/authStore';
 import { useBifrostPrompts } from './useBifrostPrompts';
 import { copyTextToClipboard } from '../../shared/utils/clipboard';
 
+const VIEW_DEFAULT: ViewMode = 'grid';
+const VIEW_STORAGE_KEY = 'bf-prompts-view';
+
 export const BifrostPromptsPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useFeedback();
   const { user } = useAuth();
   const isLoggedIn = Boolean(user);
+
+  // 仅首帧读取一次 URL（刷新/分享恢复筛选），首屏直接按该条件拉取，避免先拉全量再二次闪烁
+  const initialRef = useRef<{ q: string; folder: string; rating: string; tag: string; view: ViewMode } | null>(null);
+  if (initialRef.current === null) {
+    let storedView: ViewMode | null = null;
+    try {
+      const v = localStorage.getItem(VIEW_STORAGE_KEY);
+      if (v === 'grid' || v === 'list') storedView = v;
+    } catch {}
+    const viewParam = searchParams.get('view');
+    initialRef.current = {
+      q: searchParams.get('q') ?? '',
+      folder: searchParams.get('folder') ?? '',
+      rating: searchParams.get('rating') ?? '',
+      tag: searchParams.get('tag') ?? '',
+      view: viewParam === 'list' || viewParam === 'grid' ? viewParam : storedView ?? VIEW_DEFAULT,
+    };
+  }
+  const initial = initialRef.current;
 
   const {
     folders,
@@ -59,21 +84,83 @@ export const BifrostPromptsPage: React.FC = () => {
     load,
     updateRating: handleUpdateRating,
     saveNote: handleSaveNote,
-  } = useBifrostPrompts();
+  } = useBifrostPrompts({
+    initial: {
+      q: initial.q,
+      folderId: initial.folder,
+      ratingFilter: initial.rating,
+      tagFilter: initial.tag,
+    },
+  });
 
-  const [viewMode, setViewMode] = useState<ViewMode>(
-    () => (localStorage.getItem('bf-prompts-view') as ViewMode) || 'grid'
-  );
+  const [viewMode, setViewMode] = useState<ViewMode>(initial.view);
 
   const handleViewModeChange = (nextMode: ViewMode) => {
     setViewMode(nextMode);
     try {
-      localStorage.setItem('bf-prompts-view', nextMode);
+      localStorage.setItem(VIEW_STORAGE_KEY, nextMode);
     } catch {}
   };
 
   const [detail, setDetail] = useState<BifrostPrompt | null>(null);
   const [editingNoteTarget, setEditingNoteTarget] = useState<BifrostPrompt | null>(null);
+
+  // 手动刷新独立追踪：与搜索/筛选自动重载区分，保证同一时刻只有一个视觉指示器
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const handleRefresh = useCallback(async () => {
+    if (manualRefreshing) return;
+    setManualRefreshing(true);
+    try {
+      await load(true);
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [load, manualRefreshing]);
+
+  // 视图状态与 URL 双向同步（刷新不丢、链接可分享、前进/后退有效）
+  const filterParams = useMemo(() => {
+    const params = new URLSearchParams();
+    const trimmedQ = q.trim();
+    if (trimmedQ) params.set('q', trimmedQ);
+    if (folderId) params.set('folder', folderId);
+    if (ratingFilter) params.set('rating', ratingFilter);
+    if (tagFilter) params.set('tag', tagFilter);
+    if (viewMode !== VIEW_DEFAULT) params.set('view', viewMode);
+    return params.toString();
+  }, [q, folderId, ratingFilter, tagFilter, viewMode]);
+
+  // 双向同步：本地状态变化 → replace 写入 URL；浏览器前进/后退导致 URL 变化 → 回填本地状态
+  const prevFilterRef = useRef(filterParams);
+  const prevSearchRef = useRef(searchParams.toString());
+
+  useEffect(() => {
+    const current = searchParams.toString();
+    const stateChanged = filterParams !== prevFilterRef.current;
+    const urlChanged = current !== prevSearchRef.current;
+
+    if (stateChanged && filterParams !== current) {
+      setSearchParams(new URLSearchParams(filterParams), { replace: true });
+    } else if (urlChanged && current !== filterParams) {
+      const params = new URLSearchParams(current);
+      setQ(params.get('q') ?? '');
+      setFolderId(params.get('folder') ?? '');
+      setRatingFilter(params.get('rating') ?? '');
+      setTagFilter(params.get('tag') ?? '');
+      const view = params.get('view');
+      setViewMode(view === 'list' || view === 'grid' ? view : VIEW_DEFAULT);
+    }
+
+    prevFilterRef.current = filterParams;
+    if (urlChanged) prevSearchRef.current = current;
+  }, [filterParams, searchParams, setSearchParams, setQ, setFolderId, setRatingFilter, setTagFilter, setViewMode]);
+
+  const hasActiveFilters = Boolean(q.trim() || folderId || ratingFilter || tagFilter);
+  const clearFilters = () => {
+    setQ('');
+    setFolderId('');
+    setRatingFilter('');
+    setTagFilter('');
+  };
 
   /** 复制提示词正文（Clipboard API 失败时自动降级 execCommand） */
   const handleCopy = async (content: string, name: string) => {
@@ -192,11 +279,13 @@ export const BifrostPromptsPage: React.FC = () => {
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => void load(true)}
+              onClick={() => void handleRefresh()}
+              disabled={manualRefreshing}
+              aria-busy={manualRefreshing || undefined}
               title="刷新（强制获取最新信息）"
               className="flex items-center gap-1.5"
             >
-              <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
+              <RefreshCw size={14} className={manualRefreshing ? 'animate-spin' : ''} />
               刷新
             </Button>
           </div>
@@ -214,8 +303,26 @@ export const BifrostPromptsPage: React.FC = () => {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜索提示词名称或正文内容…"
-              className="pl-9"
+              aria-label="搜索提示词"
+              className="pl-9 pr-9"
             />
+            {isRefreshing && !manualRefreshing ? (
+              <Loader2
+                size={14}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-accent animate-spin pointer-events-none"
+                aria-hidden="true"
+              />
+            ) : q ? (
+              <button
+                type="button"
+                onClick={() => setQ('')}
+                aria-label="清除搜索词"
+                title="清除搜索词"
+                className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-faint hover:text-ink hover:bg-paper-grid/40 active:scale-[0.96] transition-[color,background-color,scale] duration-150"
+              >
+                <X size={14} />
+              </button>
+            ) : null}
           </div>
           <Select
             value={folderId}
@@ -249,15 +356,11 @@ export const BifrostPromptsPage: React.FC = () => {
               ...availableTags.map((t) => ({ label: `#${t}`, value: t })),
             ]}
           />
-          {(q || folderId || (isLoggedIn && ratingFilter) || tagFilter) && (
+          {hasActiveFilters && (
             <button
-              onClick={() => {
-                setQ('');
-                setFolderId('');
-                setRatingFilter('');
-                setTagFilter('');
-              }}
-              className="text-sm text-accent hover:text-accent-hover font-sans active:scale-[0.96] transition-colors"
+              type="button"
+              onClick={clearFilters}
+              className="h-9 px-2 rounded-md text-sm text-accent hover:text-accent-hover hover:bg-accent/5 font-sans active:scale-[0.96] transition-[color,background-color,scale] duration-150"
             >
               清除筛选
             </button>
@@ -270,65 +373,115 @@ export const BifrostPromptsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* 骨架屏加载状态 */}
-        {loading && prompts.length === 0 && (
-          viewMode === 'grid' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4.5">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="p-3 rounded-[20px] border border-dashed border-paper-grid bg-node-bg space-y-3 animate-pulse">
-                  <div className="aspect-[4/3] w-full rounded-[10px] bg-paper-grid/30" />
-                  <div className="h-4 w-3/5 bg-paper-grid/50 rounded" />
-                  <div className="h-3 w-2/5 bg-paper-grid/25 rounded" />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="p-3 rounded-xl border border-dashed border-paper-grid bg-node-bg flex items-center gap-3.5 animate-pulse">
-                  <div className="w-14 h-14 rounded-lg bg-paper-grid/40 shrink-0" />
-                  <div className="flex-1 space-y-2">
-                    <div className="h-4 w-1/4 rounded bg-paper-grid/50" />
-                    <div className="h-3 w-3/4 rounded bg-paper-grid/30" />
+        {/* 无障碍状态播报（单一 live region） */}
+        <div className="sr-only" role="status" aria-live="polite">
+          {loading
+            ? '正在加载提示词'
+            : isRefreshing
+              ? '正在更新提示词列表'
+              : loadingMore
+                ? '正在加载更多提示词'
+                : `${filteredItems.length} 条结果`}
+        </div>
+
+        {/* 骨架屏加载状态（严格匹配真实卡片布局，避免加载完成跳动；空列表重试期间同样展示） */}
+        {prompts.length === 0 && (loading || isRefreshing) && (
+          <div aria-hidden="true">
+            {viewMode === 'grid' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4.5">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="p-3 rounded-[20px] border border-dashed border-paper-grid bg-node-bg animate-pulse">
+                    <div className="aspect-[4/3] w-full rounded-[8px] bg-paper-grid/30" />
+                    <div className="pt-2.5 space-y-2">
+                      <div className="h-5 w-3/5 rounded bg-paper-grid/50" />
+                      <div className="flex items-center justify-between">
+                        <div className="h-4 w-20 rounded bg-paper-grid/30" />
+                        <div className="h-3 w-16 rounded bg-paper-grid/25" />
+                      </div>
+                      <div className="h-4 w-1/2 rounded bg-paper-grid/25" />
+                      <div className="pt-2.5 border-t border-paper-grid/40 flex items-center justify-between">
+                        <div className="h-3 w-24 rounded bg-paper-grid/25" />
+                        <div className="h-7 w-16 rounded bg-paper-grid/30" />
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="p-3 rounded-xl border border-dashed border-paper-grid bg-node-bg flex items-center gap-3.5 animate-pulse">
+                    <div className="w-14 h-14 rounded-lg bg-paper-grid/40 shrink-0" />
+                    <div className="flex-1 space-y-2">
+                      <div className="h-4 w-1/4 rounded bg-paper-grid/50" />
+                      <div className="h-3 w-3/4 rounded bg-paper-grid/30" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
-        {/* 错误状态 */}
+        {/* 错误状态（首屏失败：就地持久化并提供重试） */}
         {error && prompts.length === 0 && (
-          <Card className="py-12 flex flex-col items-center gap-3 text-center">
-            <span className="text-sm text-error font-sans">{error}</span>
-            <Button variant="secondary" size="sm" onClick={() => void load(true)}>
-              <RefreshCw size={14} className="mr-1.5" />
+          <Card className="py-12 flex flex-col items-center gap-3 text-center" role="alert">
+            <span className="flex items-center gap-1.5 text-sm text-error font-sans">
+              <CircleAlert size={15} />
+              {error}
+            </span>
+            <Button variant="secondary" size="sm" onClick={() => void handleRefresh()} isLoading={manualRefreshing}>
               重新加载
             </Button>
           </Card>
         )}
 
+        {/* 已有内容时的刷新失败：保留旧列表，就地提示并可重试 */}
+        {error && prompts.length > 0 && (
+          <div
+            role="alert"
+            className="mb-4 flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-error/30 bg-error/5 text-xs text-error font-sans"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <CircleAlert size={14} className="shrink-0" />
+              <span className="truncate">{error}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              className="shrink-0 underline underline-offset-2 hover:no-underline transition-colors"
+            >
+              重试
+            </button>
+          </div>
+        )}
+
         {/* 提示词内容区（网格 vs 列表） */}
-        {(prompts.length > 0 || (!loading && !error)) && (
-          <div>
+        {(prompts.length > 0 || (!loading && !isRefreshing && !error)) && (
+          <div aria-busy={loading || isRefreshing || loadingMore || undefined}>
             {filteredItems.length === 0 ? (
               <Card className="py-16 flex flex-col items-center gap-3 text-center">
                 <BookOpen size={40} strokeWidth={1} className="text-ink-faint" />
                 <p className="font-serif text-base text-ink">没有找到匹配的提示词</p>
                 <p className="text-sm text-ink-light font-sans">
-                  {q.trim() || folderId || ratingFilter ? '尝试调整或清除筛选条件' : '暂无可用提示词'}
+                  {hasActiveFilters ? '尝试调整或清除筛选条件' : '暂无可用提示词'}
                 </p>
+                {hasActiveFilters && (
+                  <Button variant="secondary" size="sm" onClick={clearFilters} className="mt-1">
+                    清除筛选条件
+                  </Button>
+                )}
               </Card>
             ) : viewMode === 'grid' ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4.5">
                 {filteredItems.map((p) => (
                   <Card
                     key={p.id}
-                    className="p-3 rounded-[20px] cursor-pointer transition-[border-color,box-shadow,transform] duration-200 ease-out hover:border-accent/40 hover:shadow-md hover:-translate-y-0.5 flex flex-col group relative"
+                    className="p-3 rounded-[20px] cursor-pointer transition-[border-color,translate] duration-200 ease-out hover:border-accent/40 hover:shadow-md hover:-translate-y-0.5 flex flex-col group relative"
                     onClick={() => setDetail(p)}
                   >
                     {/* 封面缩略图（4:3 比例） */}
-                    <div className="aspect-[4/3] w-full relative rounded-[10px] overflow-hidden bg-paper border border-paper-grid flex items-center justify-center shrink-0">
+                    <div className="aspect-[4/3] w-full relative rounded-[8px] overflow-hidden bg-paper border border-paper-grid flex items-center justify-center shrink-0">
                       {p.preview_image ? (
                         <img
                           src={p.preview_image}
@@ -343,13 +496,18 @@ export const BifrostPromptsPage: React.FC = () => {
 
                     {/* 卡片主体 */}
                     <div className="pt-2.5 flex-1 flex flex-col min-w-0">
-                      {/* 第 1 行：主标题纯享行（名称单行截断，悬停显示正文摘要） */}
-                      <p
-                        className="font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors"
+                      {/* 第 1 行：主标题纯享行（名称单行截断，悬停显示正文摘要；button 保证键盘可达） */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDetail(p);
+                        }}
+                        className="block w-full text-left font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors"
                         title={p.content ? `${p.name}\n\n${p.content}` : p.name}
                       >
                         {p.name}
-                      </p>
+                      </button>
 
                       {/* 第 2 行：核心元数据行（文件夹分类/版本居左，打星 RatingStars 居右两极平衡） */}
                       <div className="flex items-center justify-between gap-2 mt-2 h-5">
@@ -444,7 +602,8 @@ export const BifrostPromptsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void handleCopy(p.content, p.name)}
-                            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out"
+                            aria-label={`复制「${p.name}」正文`}
+                            className="relative h-8 w-8 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] after:absolute after:-inset-1 after:content-[''] transition-[background-color,color,scale] duration-150 ease-out"
                             title="复制提示词正文"
                           >
                             <Copy size={14} />
@@ -474,7 +633,7 @@ export const BifrostPromptsPage: React.FC = () => {
                   <div
                     key={p.id}
                     onClick={() => setDetail(p)}
-                    className="p-3 rounded-xl border border-dashed border-paper-grid bg-node-bg hover:border-accent/40 hover:shadow-xs transition-[border-color,box-shadow,background-color] duration-150 ease-out flex items-center gap-3.5 cursor-pointer group"
+                    className="p-3 rounded-xl border border-dashed border-paper-grid bg-node-bg hover:border-accent/40 hover:shadow-xs transition-[border-color,background-color] duration-150 ease-out flex items-center gap-3.5 cursor-pointer group"
                   >
                     {/* 缩略图 */}
                     <div className="w-14 h-14 rounded-lg overflow-hidden bg-paper border border-paper-grid flex items-center justify-center shrink-0">
@@ -492,12 +651,17 @@ export const BifrostPromptsPage: React.FC = () => {
 
                     {/* 标识与版本组（纯粹双行：1行名称单行截断，2行文件夹与版本；时间移至右侧详情面板） */}
                     <div className="w-44 sm:w-52 shrink-0 min-w-0 flex flex-col justify-center gap-1">
-                      <p
-                        className="font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors"
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDetail(p);
+                        }}
+                        className="block w-full text-left font-serif text-sm font-semibold text-ink truncate group-hover:text-accent transition-colors"
                         title={p.name}
                       >
                         {p.name}
-                      </p>
+                      </button>
                       <div className="flex items-center gap-1.5 min-w-0 flex-wrap text-[10px] text-ink-faint font-sans tabular-nums">
                         {p.folder_name && (
                           <Badge variant="default" className="text-[10px] px-1.5 py-px shrink-0">
@@ -567,7 +731,8 @@ export const BifrostPromptsPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleCopy(p.content, p.name)}
-                        className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out"
+                        aria-label={`复制「${p.name}」正文`}
+                        className="relative h-8 w-8 flex items-center justify-center rounded-md hover:bg-paper-grid/80 text-ink-light hover:text-ink active:scale-[0.96] after:absolute after:-inset-1 after:content-[''] transition-[background-color,color,scale] duration-150 ease-out"
                         title="复制提示词正文"
                       >
                         <Copy size={14} />
@@ -695,13 +860,24 @@ export const BifrostPromptsPage: React.FC = () => {
               {detail.preview_image && (
                 <PhotoProvider maskOpacity={0.8} bannerVisible={false}>
                   <PhotoView src={detail.preview_image}>
-                    <div className="relative group cursor-pointer h-56 rounded-xl overflow-hidden border border-paper-grid bg-paper">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${detail.name} 预览图，点击全屏预览`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.currentTarget.click();
+                        }
+                      }}
+                      className="relative group cursor-pointer h-56 rounded-xl overflow-hidden border border-paper-grid bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
                       <img
                         src={detail.preview_image}
                         alt={detail.name}
-                        className="w-full h-full object-cover group-hover:scale-102 transition-transform"
+                        className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200 ease-out"
                       />
-                      <div className="absolute right-3 bottom-3 p-1.5 rounded-lg bg-black/50 backdrop-blur-sm text-white opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 text-xs">
+                      <div className="absolute right-3 bottom-3 p-1.5 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 flex items-center gap-1 text-xs">
                         <Maximize2 size={13} /> 点击全屏预览
                       </div>
                     </div>

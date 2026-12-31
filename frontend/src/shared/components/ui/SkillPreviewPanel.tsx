@@ -55,16 +55,25 @@ export const SkillPreviewPanel: React.FC<SkillPreviewPanelProps> = ({
           <PhotoProvider maskOpacity={0.8} bannerVisible={false}>
             <PhotoView src={previewImage}>
               <div
-                className="relative group rounded-lg overflow-hidden after:absolute after:inset-0 after:rounded-lg after:ring-1 after:ring-inset after:ring-black/5 dark:after:ring-white/5 cursor-pointer max-h-[460px] flex items-center justify-center bg-paper/50"
+                role="button"
+                tabIndex={0}
+                aria-label={`${skillName} 示例图，点击全屏预览`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.currentTarget.click();
+                  }
+                }}
+                className="relative group rounded-lg overflow-hidden after:absolute after:inset-0 after:rounded-lg after:ring-1 after:ring-inset after:ring-black/5 dark:after:ring-white/5 cursor-pointer max-h-[460px] flex items-center justify-center bg-paper/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 title="点击全屏查看"
               >
                 <img
                   src={previewImage}
                   alt={skillName}
-                  className="w-full max-h-[440px] object-contain transition-transform duration-200 group-hover:scale-[1.01]"
+                  className="w-full max-h-[440px] object-contain transition-transform duration-200 ease-out group-hover:scale-[1.01]"
                   loading="lazy"
                 />
-                <div className="absolute right-3 bottom-3 p-1.5 rounded-lg bg-black/50 backdrop-blur-sm text-white/90 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-sm flex items-center gap-1.5 text-xs font-sans">
+                <div className="absolute right-3 bottom-3 p-1.5 rounded-lg bg-black/60 text-white/90 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 pointer-events-none flex items-center gap-1.5 text-xs font-sans">
                   <Maximize2 size={13} strokeWidth={2} />
                   <span>点击全屏预览</span>
                 </div>

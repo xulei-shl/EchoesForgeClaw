@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Tag as TagIcon,
   StickyNote,
@@ -60,29 +60,49 @@ export const SkillAnnotationPanel: React.FC<SkillAnnotationPanelProps> = ({
   // --- 公开经验列表状态 ---
   const [publicNotes, setPublicNotes] = useState<PublicNote[]>(skill.public_notes || []);
   const [loadingNotes, setLoadingNotes] = useState(false);
+  const [notesError, setNotesError] = useState('');
 
-  // 当外部传入的 skill 变化时同步内部状态
+  const resolvedNote = skill.user_note || skill.note || '';
+  // 记录当前展示的 skill 名称，异步回调回来时若已切到别的 Skill 则丢弃结果
+  const activeSkillNameRef = useRef(skill.name);
+  activeSkillNameRef.current = skill.name;
+
+  // 按字段分组同步服务端状态：父组件因抽屉加载/局部更新导致对象换引用时，
+  // 互不相关的字段变化（如刷新公开经验、更新分类标签）不会重置用户正在输入的草稿。
   useEffect(() => {
     setGlobalTags(skill.tags || []);
+  }, [skill.name, skill.tags]);
+
+  useEffect(() => {
     setRating(skill.user_rating || 0);
-    const resolvedNote = skill.user_note || skill.note || '';
+  }, [skill.name, skill.user_rating]);
+
+  useEffect(() => {
     setNote(resolvedNote);
     setIsPublic(Boolean(skill.is_public && resolvedNote.trim()));
+  }, [skill.name, resolvedNote, skill.is_public]);
+
+  useEffect(() => {
     setPublicNotes(skill.public_notes || []);
-  }, [skill]);
+    setNotesError('');
+  }, [skill.name, skill.public_notes]);
 
   // 获取公开备忘列表
   const reloadPublicNotes = useCallback(async () => {
+    const requestedName = skill.name;
     setLoadingNotes(true);
+    setNotesError('');
     try {
-      const res = await annotationService.getPublicNotes('bifrost_skill', skill.name);
+      const res = await annotationService.getPublicNotes('bifrost_skill', requestedName);
+      if (activeSkillNameRef.current !== requestedName) return;
       const list = res.public_notes || [];
       setPublicNotes(list);
       onPublicNotesChange?.(list);
-    } catch {
-      /* 静默失败 */
+    } catch (e: any) {
+      if (activeSkillNameRef.current !== requestedName) return;
+      setNotesError(e?.message || '公开经验加载失败');
     } finally {
-      setLoadingNotes(false);
+      if (activeSkillNameRef.current === requestedName) setLoadingNotes(false);
     }
   }, [skill.name, onPublicNotesChange]);
 
@@ -416,9 +436,18 @@ export const SkillAnnotationPanel: React.FC<SkillAnnotationPanelProps> = ({
               {publicNotes.length}
             </span>
           </div>
-          {loadingNotes && (
+          {loadingNotes ? (
             <span className="text-[11px] font-sans text-ink-faint">刷新中…</span>
-          )}
+          ) : notesError ? (
+            <button
+              type="button"
+              onClick={() => void reloadPublicNotes()}
+              className="text-[11px] font-sans text-error hover:underline underline-offset-2"
+              title={notesError}
+            >
+              加载失败，点击重试
+            </button>
+          ) : null}
         </div>
 
         {publicNotes.length === 0 ? (

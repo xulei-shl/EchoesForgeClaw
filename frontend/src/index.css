@@ -365,59 +365,73 @@ h1, h2, h3, h4, h5, h6 {
   animation: dialog-panel-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* ========== 抽屉 (Drawer) 纯 CSS 硬件合成器动画（脱离 JS 主线程，杜绝掉帧卡顿） ========== */
-@keyframes drawer-slide-in {
-  from {
-    transform: translate3d(100%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes drawer-slide-out {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(100%, 0, 0);
-  }
-}
-
-@keyframes drawer-backdrop-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes drawer-backdrop-fade-out {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-  }
-}
-
-.drawer-panel-in {
-  animation: drawer-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+/* ========== 抽屉 (Drawer) 纯 CSS 合成器过渡（可中断，脱离 JS 主线程） ==========
+ * 使用 transition 而非 keyframes：关闭途中再次打开可从当前进度平滑折返，不会从头重播。
+ * 浮层进入用 @starting-style，仅动画 transform / opacity，全部在合成层完成。 */
+.drawer-panel {
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
   will-change: transform;
 }
 
-.drawer-panel-out {
-  animation: drawer-slide-out 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform;
+.drawer-panel[data-closing='true'] {
+  transform: translate3d(100%, 0, 0);
+  transition-duration: 0.18s;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  pointer-events: none;
 }
 
-.drawer-backdrop-in {
-  animation: drawer-backdrop-fade-in 0.18s ease-out both;
+@starting-style {
+  .drawer-panel {
+    transform: translate3d(100%, 0, 0);
+  }
 }
 
-.drawer-backdrop-out {
-  animation: drawer-backdrop-fade-out 0.15s ease-out both;
+.drawer-backdrop {
+  opacity: 1;
+  transition: opacity 0.18s ease-out;
+}
+
+.drawer-backdrop[data-closing='true'] {
+  opacity: 0;
+  transition-duration: 0.15s;
+}
+
+@starting-style {
+  .drawer-backdrop {
+    opacity: 0;
+  }
+}
+
+/* ========== 浮层入场（下拉菜单 / 联想面板）：仅 opacity + transform，从顶部锚点展开 ========== */
+.popover-enter {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transform-origin: top;
+  transition: opacity 0.14s ease-out, transform 0.14s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@starting-style {
+  .popover-enter {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+/* ========== 状态图标切换（复选 / 收藏等 100+/天高频操作）：仅极短缩放淡入 ========== */
+@keyframes icon-pop {
+  from {
+    opacity: 0.4;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.icon-pop {
+  animation: icon-pop 0.14s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 /* ========== 手动拖线连线 ========== */
@@ -515,6 +529,39 @@ body.is-connecting [data-node-id]:hover {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  /* 浮层：保留透明度淡入淡出，移除位移与缩放（更平缓而非全部消失） */
+  .drawer-panel,
+  .drawer-backdrop,
+  .popover-enter,
+  .toast-in {
+    transform: none !important;
+  }
+  .drawer-panel {
+    transition: opacity 0.16s ease-out !important;
+    will-change: auto;
+  }
+  .drawer-panel[data-closing='true'] {
+    opacity: 0;
+    transition-duration: 0.12s !important;
+  }
+  .popover-enter {
+    transition: opacity 0.14s ease-out !important;
+  }
+  .toast-in {
+    transition: opacity 0.16s ease-out !important;
+  }
+  .drawer-backdrop {
+    transition-duration: 0.16s !important;
+  }
+  .dialog-backdrop {
+    animation-duration: 0.16s !important;
+  }
+  .dialog-panel,
+  .login-error-banner,
+  .icon-pop {
+    animation: none !important;
   }
 }
 

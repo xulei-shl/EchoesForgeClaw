@@ -1,4 +1,4 @@
-import React, { memo, useState, useCallback } from 'react';
+import React, { memo, useState, useCallback, useEffect, useRef } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { useFeedback } from './FeedbackProvider';
@@ -25,16 +25,27 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = memo(({
   selectable = true,
 }) => {
   const [copied, setCopied] = useState(false);
+  const resetTimerRef = useRef<number | null>(null);
   const { showToast } = useFeedback();
 
   const text = (content ?? '').trim();
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   const handleCopy = useCallback(async () => {
     if (!text) return;
     try {
       await copyTextToClipboard(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        resetTimerRef.current = null;
+      }, 2000);
     } catch {
       showToast('复制失败，已全选正文，请按 Ctrl+C 手动复制', { type: 'error' });
     }
@@ -61,7 +72,8 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = memo(({
           type="button"
           onClick={handleCopy}
           title={copied ? '已复制' : '复制 Markdown 正文'}
-          className="absolute right-2.5 top-2.5 z-10 p-1.5 rounded-md bg-paper/95 border border-paper-grid text-ink-light hover:text-ink hover:bg-paper transition-all opacity-0 group-hover:opacity-100 focus:opacity-100 shadow-xs flex items-center gap-1 text-[11px]"
+          aria-label={copied ? '已复制' : '复制 Markdown 正文'}
+          className="absolute right-2.5 top-2.5 z-10 p-1.5 rounded-md bg-paper/95 border border-paper-grid text-ink-light hover:text-ink hover:bg-paper transition-[opacity,color,background-color] duration-150 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 focus:opacity-100 shadow-xs flex items-center gap-1 text-[11px]"
         >
           {copied ? (
             <>

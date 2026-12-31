@@ -334,6 +334,7 @@ export const SkillFileTree: React.FC<SkillFileTreeProps> = ({
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder={`搜索 ${filePaths.length} 个文件...`}
+              aria-label="搜索文件"
               className="w-full h-7 pl-7 pr-2.5 text-xs rounded-lg border border-paper-grid bg-paper/60 text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
             />
           </div>
@@ -345,7 +346,7 @@ export const SkillFileTree: React.FC<SkillFileTreeProps> = ({
             type="button"
             onClick={isAllCollapsed ? handleExpandAll : handleCollapseAll}
             title={isAllCollapsed ? '全部展开所有文件夹' : '全部折叠所有文件夹'}
-            className="h-7 px-2 flex items-center gap-1 text-[11px] text-ink-light hover:text-ink bg-paper/60 border border-paper-grid rounded-lg hover:bg-paper-grid/40 active:scale-[0.96] transition-[background-color,color,transform] duration-150 ease-out shrink-0 ms-auto"
+            className="h-7 px-2 flex items-center gap-1 text-[11px] text-ink-light hover:text-ink bg-paper/60 border border-paper-grid rounded-lg hover:bg-paper-grid/40 active:scale-[0.96] transition-[background-color,color,scale] duration-150 ease-out shrink-0 ms-auto"
           >
             {isAllCollapsed ? (
               <>

@@ -58,11 +58,13 @@ export const RatingStars: React.FC<RatingStarsProps> = ({
             key={star}
             type="button"
             disabled={!isInteractive}
+            aria-label={`${star} 星`}
+            aria-pressed={isInteractive ? value === star : undefined}
             onClick={(e) => handleClick(star, e)}
             onMouseEnter={() => isInteractive && setHoverValue(star)}
-            className={`relative focus:outline-none p-0.5 rounded transition-transform duration-150 ease-out ${
+            className={`group/star relative focus:outline-none focus-visible:ring-1 focus-visible:ring-accent p-0.5 rounded transition-[scale,color] duration-150 ease-out ${
               isInteractive
-                ? 'cursor-pointer hover:scale-110 active:scale-[0.96] text-ink-faint hover:text-amber-400 after:absolute after:-inset-1 after:content-[\'\']'
+                ? 'cursor-pointer active:scale-[0.96] after:absolute after:-inset-1.5 after:content-[\'\']'
                 : 'cursor-default'
             }`}
           >
@@ -71,8 +73,8 @@ export const RatingStars: React.FC<RatingStarsProps> = ({
               strokeWidth={config.stroke}
               className={`transition-colors duration-150 ${
                 isFilled
-                  ? 'text-amber-400 fill-amber-400 drop-shadow-sm'
-                  : 'text-ink-faint/60 hover:text-amber-300'
+                  ? 'text-amber-400 fill-amber-400'
+                  : 'text-ink-faint/60 group-hover/star:text-amber-400'
               }`}
             />
           </button>

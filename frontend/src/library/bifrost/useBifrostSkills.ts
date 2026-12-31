@@ -3,8 +3,15 @@ import { bifrostService } from '../../shared/services/bifrost';
 import { annotationService } from '../../shared/services/admin';
 import { useFeedback } from '../../shared/components/ui/FeedbackProvider';
 import type { CachedBifrostSkill } from '../../shared/types';
+import { formatLoadError } from './formatLoadError';
 
 const DEFAULT_PAGE_SIZE = 24;
+
+export interface BifrostSkillsInitialState {
+  q?: string;
+  ratingFilter?: string;
+  tagFilter?: string;
+}
 
 export interface UseBifrostSkillsOptions {
   pageSize?: number;
@@ -14,10 +21,12 @@ export interface UseBifrostSkillsOptions {
     remote_available?: boolean;
     available_tags?: string[];
   }>;
+  /** 初始筛选状态（用于从 URL 深链恢复，首屏直接按该条件拉取，避免二次闪烁） */
+  initial?: BifrostSkillsInitialState;
 }
 
 export function useBifrostSkills(options: UseBifrostSkillsOptions = {}) {
-  const { pageSize = DEFAULT_PAGE_SIZE, fetcher } = options;
+  const { pageSize = DEFAULT_PAGE_SIZE, fetcher, initial } = options;
   const { showToast } = useFeedback();
 
   const [items, setItems] = useState<CachedBifrostSkill[]>([]);
@@ -29,10 +38,10 @@ export function useBifrostSkills(options: UseBifrostSkillsOptions = {}) {
   const [remoteAvailable, setRemoteAvailable] = useState(true);
   const [backendTags, setBackendTags] = useState<string[]>([]);
 
-  const [q, setQ] = useState('');
-  const [debouncedQ, setDebouncedQ] = useState('');
-  const [ratingFilter, setRatingFilter] = useState('');
-  const [tagFilter, setTagFilter] = useState('');
+  const [q, setQ] = useState(initial?.q ?? '');
+  const [debouncedQ, setDebouncedQ] = useState((initial?.q ?? '').trim());
+  const [ratingFilter, setRatingFilter] = useState(initial?.ratingFilter ?? '');
+  const [tagFilter, setTagFilter] = useState(initial?.tagFilter ?? '');
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const nextSkipRef = useRef(0);
@@ -83,7 +92,7 @@ export function useBifrostSkills(options: UseBifrostSkillsOptions = {}) {
         nextSkipRef.current = (res.skills ?? []).length;
       } catch (e: any) {
         if (seq !== requestSeq.current) return;
-        setError(e?.message || '加载 Skills 失败，请重试');
+        setError(formatLoadError(e, '加载 Skills 失败，请重试'));
       } finally {
         if (seq === requestSeq.current) {
           setLoading(false);
@@ -104,10 +113,13 @@ export function useBifrostSkills(options: UseBifrostSkillsOptions = {}) {
   // 加载更多（流式触底加载）
   const loadMore = useCallback(async () => {
     if (loading || loadingMore || isRefreshing || items.length >= total) return;
+    const seq = requestSeq.current;
     const skip = nextSkipRef.current;
     setLoadingMore(true);
     try {
       const res = await fetchPage(skip, pageSize, debouncedQ, false);
+      // 筛选条件/刷新已切换：丢弃过期分页结果，避免旧关键词数据混入新列表
+      if (seq !== requestSeq.current) return;
       setItems((prev) => {
         const seen = new Set(prev.map((s) => s.name));
         const append = (res.skills ?? []).filter((s) => !seen.has(s.name));
@@ -115,10 +127,11 @@ export function useBifrostSkills(options: UseBifrostSkillsOptions = {}) {
       });
       setTotal(res.total ?? 0);
       if (Array.isArray(res.available_tags) && res.available_tags.length > 0) {
-        setBackendTags((prev) => Array.from(new Set([...prev, ...res.available_tags!])).sort());
+        setBackendTags((prev) => Array.from(new Set([...prev, ...res.available_tags!])).sort((a, b) => a.localeCompare(b)));
       }
       nextSkipRef.current = skip + (res.skills ?? []).length;
     } catch (e: any) {
+      if (seq !== requestSeq.current) return;
       showToast(e?.message || '加载更多失败，请重试', { type: 'error' });
     } finally {
       setLoadingMore(false);
